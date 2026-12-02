@@ -1,0 +1,6 @@
+{
+  "name": "CajaLocal — Control de Caja e Inventario Offline",
+  "description": "Aplicación web 100% offline para control de caja diaria, compras, ventas multi-ítem e inventario FIFO en Soles sobre archivos CSV locales.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
