@@ -201,7 +201,7 @@ export const CashMovementsView: React.FC<CashMovementsViewProps> = ({
               Libro diario de movimientos ({visibleMovements.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Esquema exacto de <span className="font-mono">movimientos_YYYY-MM-DD.csv</span> · Los
+              Esquema exacto de <span className="font-mono">movimientos</span> · Los
               registros anulados conservan la marca <span className="font-mono">[ANULADO]</span> en
               Notas.
             </p>
