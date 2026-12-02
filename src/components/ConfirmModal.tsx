@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { AlertTriangle, X } from 'lucide-react';
 
 interface ConfirmModalProps {
   open: boolean;
   title: string;
   description: string;
   confirmLabel: string;
-  tone?: 'danger' | 'primary';
+  cancelLabel?: string;
+  tone?: 'danger' | 'primary' | 'warning';
   askReason?: boolean;
   reasonPlaceholder?: string;
   onCancel: () => void;
@@ -18,6 +19,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   title,
   description,
   confirmLabel,
+  cancelLabel = 'Cancelar',
   tone = 'danger',
   askReason = false,
   reasonPlaceholder = 'Motivo opcional (se registrará para trazabilidad)',
@@ -42,10 +44,26 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       aria-labelledby="confirm-modal-title"
     >
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-          <h3 id="confirm-modal-title" className="text-base font-semibold text-slate-900">
-            {title}
-          </h3>
+        <div
+          className={`px-5 py-4 border-b flex items-center justify-between gap-2 ${
+            tone === 'warning'
+              ? 'bg-amber-50 border-amber-200'
+              : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {tone === 'warning' && (
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            )}
+            <h3
+              id="confirm-modal-title"
+              className={`text-base font-semibold truncate ${
+                tone === 'warning' ? 'text-amber-950' : 'text-slate-900'
+              }`}
+            >
+              {title}
+            </h3>
+          </div>
           <button
             type="button"
             onClick={() => {
@@ -86,13 +104,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
               }}
               className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
             >
-              Cancelar
+              {cancelLabel}
             </button>
             <button
               type="submit"
               className={`px-4 py-2 text-xs font-medium text-white rounded-lg transition-colors cursor-pointer ${
                 tone === 'danger'
                   ? 'bg-red-700 hover:bg-red-800'
+                  : tone === 'warning'
+                  ? 'bg-amber-600 hover:bg-amber-700'
                   : 'bg-[#0F766E] hover:bg-[#0D665F]'
               }`}
             >

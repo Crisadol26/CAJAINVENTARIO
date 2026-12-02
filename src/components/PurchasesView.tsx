@@ -1,13 +1,16 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Barcode,
+  Check,
   ChevronDown,
   ChevronRight,
   PackagePlus,
+  Pencil,
   Plus,
   Search,
   Trash2,
   UserPlus,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -43,6 +46,7 @@ interface PurchasesViewProps {
   config: AppConfig;
   activeDate: string;
   canEdit: boolean;
+  isManager: boolean;
   onQuickCreateSupplier: (payload: {
     rucDni: string;
     razonSocial: string;
@@ -60,6 +64,16 @@ interface PurchasesViewProps {
     notas: string;
     items: DraftPurchaseLine[];
   }) => Promise<void>;
+  onUpdatePurchaseMeta: (
+    idCompra: string,
+    updates: {
+      idProveedor: string;
+      proveedorNombre: string;
+      tipoComprobante: VoucherType;
+      serie: string;
+      numero: string;
+    }
+  ) => Promise<void>;
   onAnnulPurchase: (idCompra: string, motivo: string) => Promise<void>;
   onAddCustomCategory: (newCategory: string) => Promise<void>;
 }
@@ -73,8 +87,10 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   config,
   activeDate,
   canEdit,
+  isManager,
   onQuickCreateSupplier,
   onCreatePurchase,
+  onUpdatePurchaseMeta,
   onAnnulPurchase,
   onAddCustomCategory,
 }) => {
@@ -130,6 +146,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedPurchaseId, setExpandedPurchaseId] = useState<string | null>(null);
   const [annulTargetId, setAnnulTargetId] = useState<string | null>(null);
+
+  // Warning modal when saving purchase without a supplier
+  const [showNoSupplierAlarm, setShowNoSupplierAlarm] = useState(false);
+
+  // Manager inline editing of supplier/voucher on an existing purchase
+  const [editingMetaId, setEditingMetaId] = useState<string | null>(null);
+  const [editMetaSupplierId, setEditMetaSupplierId] = useState('');
+  const [editMetaVoucher, setEditMetaVoucher] = useState<VoucherType>('Factura');
+  const [editMetaSerie, setEditMetaSerie] = useState('');
+  const [editMetaNumero, setEditMetaNumero] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
 
   const parsedCost = Number(costInput);
   const suggestedSalePrice =
@@ -377,37 +404,28 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     return { subtotal: rawItemsSum, igv, total: round2(rawItemsSum + igv) };
   }, [rawItemsSum, incluyeIgv, igvMode]);
 
-  const handleSavePurchase = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-
-    if (!serie.trim() || !numero.trim()) {
-      setFormError('Ingresa la Serie y el Número del comprobante de compra.');
-      return;
-    }
+  const commitPurchaseSubmission = async (allowWithoutSupplier: boolean) => {
     const supplier = proveedores.find((p) => p.id === selectedSupplierId);
-    if (!supplier) {
-      setFormError('Selecciona un proveedor o registra uno nuevo usando "+ Nuevo proveedor".');
+    if (!supplier && !allowWithoutSupplier) {
+      setShowNoSupplierAlarm(true);
       return;
     }
-    if (draftLines.length === 0) {
-      setFormError('Escanea o agrega al menos un producto a la compra.');
-      return;
-    }
-    if (draftLines.some((l) => l.cantidad <= 0 || l.costoUnitario <= 0 || l.precioVentaAsignado <= 0)) {
-      setFormError('Verifica que todos los productos tengan cantidad, costo y precio de venta mayores a 0.');
-      return;
-    }
+
+    const finalSerie =
+      serie.trim().toUpperCase() || (!supplier || tipoComprobante === 'Nota' ? 'SR' : 'S/N');
+    const finalNumero =
+      numero.trim() ||
+      String(Math.floor((Date.now() % 1000000))).padStart(6, '0');
 
     setSubmitting(true);
     try {
       await onCreatePurchase({
         fecha: activeDate,
-        tipoComprobante,
-        serie: serie.trim().toUpperCase(),
-        numero: numero.trim(),
-        idProveedor: supplier.id,
-        proveedorNombre: supplier.razonSocial,
+        tipoComprobante: !supplier && !numero.trim() ? 'Nota' : tipoComprobante,
+        serie: finalSerie,
+        numero: finalNumero,
+        idProveedor: supplier ? supplier.id : 'SIN-PROVEEDOR',
+        proveedorNombre: supplier ? supplier.razonSocial : 'Sin proveedor',
         tipoCompra,
         incluyeIgv,
         igvMode,
@@ -422,6 +440,60 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       setFormError(err instanceof Error ? err.message : 'No se pudo registrar la compra.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleSavePurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const supplier = proveedores.find((p) => p.id === selectedSupplierId);
+    if (supplier && (!serie.trim() || !numero.trim())) {
+      setFormError('Ingresa la Serie y el Número del comprobante de compra.');
+      return;
+    }
+    if (draftLines.length === 0) {
+      setFormError('Escanea o agrega al menos un producto a la compra.');
+      return;
+    }
+    if (draftLines.some((l) => l.cantidad <= 0 || l.costoUnitario <= 0 || l.precioVentaAsignado <= 0)) {
+      setFormError('Verifica que todos los productos tengan cantidad, costo y precio de venta mayores a 0.');
+      return;
+    }
+
+    if (!supplier) {
+      // Trigger unmistakable warning alarm before allowing a supplierless purchase
+      setShowNoSupplierAlarm(true);
+      return;
+    }
+
+    await commitPurchaseSubmission(false);
+  };
+
+  const startEditingMeta = (compra: PurchaseRecord) => {
+    setEditingMetaId(compra.idCompra);
+    setEditMetaSupplierId(
+      compra.idProveedor && compra.idProveedor !== 'SIN-PROVEEDOR' ? compra.idProveedor : ''
+    );
+    setEditMetaVoucher(compra.tipoComprobante);
+    setEditMetaSerie(compra.serie);
+    setEditMetaNumero(compra.numero);
+  };
+
+  const handleSaveMetaEdit = async (idCompra: string) => {
+    const sup = proveedores.find((p) => p.id === editMetaSupplierId);
+    setSavingMeta(true);
+    try {
+      await onUpdatePurchaseMeta(idCompra, {
+        idProveedor: sup ? sup.id : 'SIN-PROVEEDOR',
+        proveedorNombre: sup ? sup.razonSocial : 'Sin proveedor',
+        tipoComprobante: editMetaVoucher,
+        serie: editMetaSerie.trim().toUpperCase() || 'SR',
+        numero: editMetaNumero.trim() || 'S/N',
+      });
+      setEditingMetaId(null);
+    } finally {
+      setSavingMeta(false);
     }
   };
 
@@ -573,19 +645,26 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             </div>
 
             <div className="md:col-span-4">
-              <label className="block text-xs font-medium text-slate-700 mb-1">Proveedor</label>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Proveedor (opcional)
+              </label>
               <select
                 value={selectedSupplierId}
                 onChange={(e) => setSelectedSupplierId(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
               >
-                <option value="">Selecciona proveedor...</option>
+                <option value="">Sin proveedor (compra informal / sin boleta)</option>
                 {activeSuppliers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.id} · {s.razonSocial} ({s.rucDni})
                   </option>
                 ))}
               </select>
+              {!selectedSupplierId && (
+                <p className="mt-1 text-[11px] text-amber-700">
+                  Sin proveedor elegido: te saldrá una alarma de confirmación antes de guardar.
+                </p>
+              )}
             </div>
 
             <div className="md:col-span-2">
@@ -1212,20 +1291,131 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                                   )}
                                 </div>
 
-                                {canEdit && compra.estado === 'Confirmada' && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setAnnulTargetId(compra.idCompra);
-                                    }}
-                                    className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <XCircle className="w-3.5 h-3.5" />
-                                    <span>Anular compra</span>
-                                  </button>
-                                )}
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {isManager && compra.estado === 'Confirmada' && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (editingMetaId === compra.idCompra) {
+                                          setEditingMetaId(null);
+                                        } else {
+                                          startEditingMeta(compra);
+                                        }
+                                      }}
+                                      className="px-3 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                      <span>
+                                        {editingMetaId === compra.idCompra
+                                          ? 'Cerrar editor'
+                                          : 'Editar proveedor / comprobante'}
+                                      </span>
+                                    </button>
+                                  )}
+
+                                  {canEdit && compra.estado === 'Confirmada' && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setAnnulTargetId(compra.idCompra);
+                                      }}
+                                      className="px-3 py-1.5 text-xs font-medium text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                      <span>Anular compra</span>
+                                    </button>
+                                  )}
+                                </div>
                               </div>
+
+                              {/* Manager inline editor to assign/fix supplier and voucher info */}
+                              {isManager && editingMetaId === compra.idCompra && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="p-3.5 bg-white border border-slate-300 rounded-lg grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+                                >
+                                  <div className="md:col-span-4">
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Proveedor (Gerencia)
+                                    </label>
+                                    <select
+                                      value={editMetaSupplierId}
+                                      onChange={(e) => setEditMetaSupplierId(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                                    >
+                                      <option value="">Sin proveedor</option>
+                                      {proveedores.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                          {s.id} · {s.razonSocial} ({s.rucDni})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="md:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Comprobante
+                                    </label>
+                                    <select
+                                      value={editMetaVoucher}
+                                      onChange={(e) =>
+                                        setEditMetaVoucher(e.target.value as VoucherType)
+                                      }
+                                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                                    >
+                                      {VOUCHER_TYPES.map((vt) => (
+                                        <option key={vt} value={vt}>
+                                          {vt}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="md:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Serie
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editMetaSerie}
+                                      onChange={(e) =>
+                                        setEditMetaSerie(e.target.value.toUpperCase())
+                                      }
+                                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                                    />
+                                  </div>
+                                  <div className="md:col-span-2">
+                                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                      Número
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editMetaNumero}
+                                      onChange={(e) => setEditMetaNumero(e.target.value)}
+                                      className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-white"
+                                    />
+                                  </div>
+                                  <div className="md:col-span-2 flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={savingMeta}
+                                      onClick={() => void handleSaveMetaEdit(compra.idCompra)}
+                                      className="flex-1 py-1.5 px-2.5 bg-[#0F766E] hover:bg-[#0D665F] text-white text-xs font-medium rounded-lg flex items-center justify-center gap-1 cursor-pointer"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      <span>Guardar</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMetaId(null)}
+                                      className="p-1.5 text-slate-500 hover:text-slate-800 border border-slate-200 rounded-lg cursor-pointer"
+                                      aria-label="Cancelar"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
 
                               <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
                                 <table className="w-full text-left border-collapse text-xs">
@@ -1281,6 +1471,20 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={showNoSupplierAlarm}
+        title="Alarma: Compra sin proveedor"
+        description="Estás por guardar esta compra SIN asignar un proveedor. Si tienes una factura o boleta, cancela y elige el proveedor ahora para no perder el control. (Si continúas, Gerencia podrá asignar o corregir el proveedor más adelante)."
+        confirmLabel="Sí, guardar sin proveedor"
+        cancelLabel="Volver y elegir proveedor"
+        tone="warning"
+        onCancel={() => setShowNoSupplierAlarm(false)}
+        onConfirm={async () => {
+          setShowNoSupplierAlarm(false);
+          await commitPurchaseSubmission(true);
+        }}
+      />
 
       <ConfirmModal
         open={annulTargetId !== null}

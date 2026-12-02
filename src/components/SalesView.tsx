@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Barcode,
   ChevronDown,
   ChevronRight,
   Minus,
+  PackagePlus,
   Plus,
   RotateCcw,
   Search,
   ShoppingCart,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -18,7 +21,9 @@ import {
   SaleRecord,
   SaleStatus,
 } from '../types/erp';
+import { buildCategoryOptions, buildUnitOptions } from '../utils/catalogOptions';
 import { formatDateHuman, formatQuantity, formatSoles, normalizeKey, round2 } from '../utils/format';
+import { CategorySelect } from './CategorySelect';
 import { ConfirmModal } from './ConfirmModal';
 
 interface CartLine {
@@ -48,6 +53,18 @@ interface SalesViewProps {
     newStatus: 'Devuelta' | 'Anulada',
     motivo: string
   ) => Promise<void>;
+  onAddCustomCategory: (newCategory: string) => Promise<void>;
+  onQuickRegisterProductFromSale: (payload: {
+    fecha: string;
+    codigoBarras: string;
+    nombre: string;
+    categoria: string;
+    unidad: string;
+    cantidadComprada: number;
+    costoUnitario: number;
+    precioVenta: number;
+    descontarDeCaja: boolean;
+  }) => Promise<ProductInventorySummary>;
 }
 
 const PAYMENT_METHODS: SalePaymentMethod[] = ['Efectivo', 'Yape', 'Plin', 'Tarjeta'];
@@ -60,17 +77,38 @@ export const SalesView: React.FC<SalesViewProps> = ({
   canEdit,
   onCreateSale,
   onUpdateSaleStatus,
+  onAddCustomCategory,
+  onQuickRegisterProductFromSale,
 }) => {
   const activeProducts = useMemo(
     () => inventario.filter((p) => p.estado === 'Activo'),
     [inventario]
   );
+  const categoryOptions = useMemo(
+    () => buildCategoryOptions(config.categoriasPersonalizadas, inventario),
+    [config.categoriasPersonalizadas, inventario]
+  );
+  const unitOptions = useMemo(() => buildUnitOptions(inventario), [inventario]);
 
   // Barcode scanner & quick add state
   const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const quickNameInputRef = useRef<HTMLInputElement>(null);
   const [barcodeInput, setBarcodeInput] = useState('');
   const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [selectedProdName, setSelectedProdName] = useState('');
+
+  // Quick-add unregistered product (sin proveedor) right from Ventas
+  const [showQuickProduct, setShowQuickProduct] = useState(false);
+  const [quickBarcode, setQuickBarcode] = useState('');
+  const [quickName, setQuickName] = useState('');
+  const [quickCategory, setQuickCategory] = useState('Abarrotes');
+  const [quickUnit, setQuickUnit] = useState('Unidad');
+  const [quickQty, setQuickQty] = useState('1');
+  const [quickCost, setQuickCost] = useState('');
+  const [quickPrice, setQuickPrice] = useState('');
+  const [quickDeductCash, setQuickDeductCash] = useState(false);
+  const [quickSaving, setQuickSaving] = useState(false);
+  const [quickError, setQuickError] = useState<string | null>(null);
 
   // Cart & checkout state
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -91,10 +129,10 @@ export const SalesView: React.FC<SalesViewProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (canEdit) {
+    if (canEdit && !showQuickProduct) {
       barcodeInputRef.current?.focus();
     }
-  }, [canEdit]);
+  }, [canEdit, showQuickProduct]);
 
   const addProductToCart = (product: ProductInventorySummary, qtyToAdd = 1) => {
     setFormError(null);
@@ -157,6 +195,19 @@ export const SalesView: React.FC<SalesViewProps> = ({
     }
   };
 
+  const openQuickNewProduct = (scannedCode = '') => {
+    setFormError(null);
+    setQuickError(null);
+    setQuickBarcode(scannedCode);
+    setQuickName('');
+    setQuickQty('1');
+    setQuickCost('');
+    setQuickPrice('');
+    setQuickDeductCash(false);
+    setShowQuickProduct(true);
+    window.setTimeout(() => quickNameInputRef.current?.focus(), 40);
+  };
+
   const handleBarcodeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return;
     e.preventDefault();
@@ -168,15 +219,69 @@ export const SalesView: React.FC<SalesViewProps> = ({
     );
 
     if (!found) {
-      setFormError(`No se encontró ningún producto registrado con el código "${code}".`);
-      setScanFeedback(null);
+      // Unregistered barcode -> open quick product registration (sin proveedor) directly in Ventas!
       setBarcodeInput('');
+      setScanFeedback(null);
+      openQuickNewProduct(code);
       return;
     }
 
     addProductToCart(found, 1);
     setBarcodeInput('');
     barcodeInputRef.current?.focus();
+  };
+
+  const handleQuickProductSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQuickError(null);
+    const cleanName = quickName.trim();
+    const qty = Number(quickQty);
+    const cost = quickCost.trim() === '' ? 0 : Number(quickCost);
+    const price = Number(quickPrice);
+
+    if (cleanName.length < 2) {
+      setQuickError('Ingresa el nombre del producto nuevo.');
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setQuickError('Ingresa la cantidad comprada / stock inicial (mayor a 0).');
+      return;
+    }
+    if (!Number.isFinite(cost) || cost < 0) {
+      setQuickError('Ingresa un costo unitario válido (0 o mayor).');
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      setQuickError('Ingresa el precio de venta al cliente (mayor a S/ 0.00).');
+      return;
+    }
+
+    setQuickSaving(true);
+    try {
+      const created = await onQuickRegisterProductFromSale({
+        fecha: activeDate,
+        codigoBarras: quickBarcode.trim(),
+        nombre: cleanName,
+        categoria: quickCategory.trim() || 'Otros',
+        unidad: quickUnit || 'Unidad',
+        cantidadComprada: round2(qty),
+        costoUnitario: round2(cost),
+        precioVenta: round2(price),
+        descontarDeCaja: quickDeductCash,
+      });
+      setShowQuickProduct(false);
+      addProductToCart(created, 1);
+      setScanFeedback(
+        `Producto "${created.nombre}" creado sin proveedor (stock: ${formatQuantity(
+          created.stockActual
+        )}) y añadido +1 a la canasta.`
+      );
+      window.setTimeout(() => barcodeInputRef.current?.focus(), 40);
+    } catch (err) {
+      setQuickError(err instanceof Error ? err.message : 'No se pudo registrar el producto.');
+    } finally {
+      setQuickSaving(false);
+    }
   };
 
   const handleManualAdd = () => {
@@ -352,9 +457,19 @@ export const SalesView: React.FC<SalesViewProps> = ({
           {/* Barcode Scanner + Manual Selector Bar */}
           <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
             <div className="lg:col-span-5">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Escanear código de barras (Enter agrega +1 a la canasta)
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-medium text-slate-700">
+                  Escanear código de barras (Enter agrega +1 o crea si es nuevo)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openQuickNewProduct('')}
+                  className="text-[11px] font-medium text-[#0F766E] hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <PackagePlus className="w-3 h-3" />
+                  <span>+ Producto rápido</span>
+                </button>
+              </div>
               <div className="relative">
                 <Barcode className="w-4 h-4 text-[#0F766E] absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -400,6 +515,199 @@ export const SalesView: React.FC<SalesViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Inline Quick New Product Drawer (Sin proveedor — triggered automatically on unknown scan) */}
+          {showQuickProduct && (
+            <form
+              onSubmit={handleQuickProductSubmit}
+              className="mt-4 p-4 bg-amber-50/70 border border-amber-300 rounded-xl space-y-3"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-semibold text-amber-950">
+                      Producto nuevo detectado · Alta rápida sin proveedor ni comprobante
+                    </p>
+                    <p className="text-[11px] text-amber-900 mt-0.5">
+                      Se registrará en inventario como compra <strong>Sin proveedor</strong> y se
+                      añadirá +1 directo a tu canasta actual. Luego Gerencia puede asignar un
+                      proveedor si lo necesitas.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickProduct(false)}
+                  className="p-1 text-amber-800 hover:text-amber-950 cursor-pointer"
+                  aria-label="Cerrar alta rápida"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {quickError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-lg px-3 py-2">
+                  {quickError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Código de barras
+                  </label>
+                  <input
+                    type="text"
+                    value={quickBarcode}
+                    onChange={(e) => setQuickBarcode(e.target.value)}
+                    placeholder="Opcional"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Nombre del producto
+                  </label>
+                  <input
+                    ref={quickNameInputRef}
+                    type="text"
+                    value={quickName}
+                    onChange={(e) => setQuickName(e.target.value)}
+                    placeholder="Ej. Galleta Soda 6 pack"
+                    required
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Categoría</label>
+                  <CategorySelect
+                    value={quickCategory}
+                    options={categoryOptions}
+                    onChange={setQuickCategory}
+                    onAddCustomCategory={onAddCustomCategory}
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Unidad</label>
+                  <select
+                    value={quickUnit}
+                    onChange={(e) => setQuickUnit(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    {unitOptions.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Stock ingresado
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={quickQty}
+                    onChange={(e) => setQuickQty(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Costo compra unit. (S/)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={quickCost}
+                    onChange={(e) => {
+                      setQuickCost(e.target.value);
+                      const num = Number(e.target.value);
+                      if (Number.isFinite(num) && num > 0 && !quickPrice) {
+                        setQuickPrice(
+                          round2(num * (1 + config.margenSugeridoPct / 100)).toFixed(2)
+                        );
+                      }
+                    }}
+                    placeholder="0.00 (opcional)"
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-medium text-slate-700">
+                      Precio venta (S/)
+                    </label>
+                    {Number(quickCost) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuickPrice(
+                            round2(
+                              Number(quickCost) * (1 + config.margenSugeridoPct / 100)
+                            ).toFixed(2)
+                          )
+                        }
+                        className="text-[11px] text-[#0F766E] hover:underline font-mono cursor-pointer"
+                      >
+                        +{config.margenSugeridoPct}%:{' '}
+                        {round2(
+                          Number(quickCost) * (1 + config.margenSugeridoPct / 100)
+                        ).toFixed(2)}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={quickPrice}
+                    onChange={(e) => setQuickPrice(e.target.value)}
+                    placeholder="0.00"
+                    required
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="md:col-span-4 flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={quickSaving}
+                    className="flex-1 py-2.5 px-3 bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {quickSaving ? 'Guardando...' : 'Guardar y añadir +1 a canasta'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickProduct(false)}
+                    className="py-2.5 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+
+              <label className="inline-flex items-center gap-2 text-xs text-amber-950 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={quickDeductCash}
+                  onChange={(e) => setQuickDeductCash(e.target.checked)}
+                  className="rounded border-amber-400 text-[#0F766E] focus:ring-[#0F766E]"
+                />
+                <span>
+                  Descontar el costo de esta compra rápida de la caja de hoy (déjalo desmarcado si
+                  ya lo pagaste antes o fuera de caja)
+                </span>
+              </label>
+            </form>
+          )}
 
           {/* Inline Editable Cart Table */}
           {cart.length > 0 && (

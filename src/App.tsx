@@ -36,6 +36,7 @@ import {
   CashMovement,
   ErpDataset,
   PortalRole,
+  ProductInventorySummary,
   ProductMaster,
   PurchasePaymentType,
   PurchaseRecord,
@@ -122,6 +123,14 @@ export default function App() {
   const readOnlyReuploadRef = useRef<HTMLInputElement>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
 
+  const collapseSidebarNow = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setSidebarHovered(false);
+  }, []);
+
   const handleSidebarMouseEnter = useCallback(() => {
     if (hoverCloseTimerRef.current !== null) {
       window.clearTimeout(hoverCloseTimerRef.current);
@@ -137,16 +146,26 @@ export default function App() {
     hoverCloseTimerRef.current = window.setTimeout(() => {
       setSidebarHovered(false);
       hoverCloseTimerRef.current = null;
-    }, 130);
+    }, 100);
   }, []);
 
+  // Always keep sidebar collapsed when switching portals, sections, or browser tabs
   useEffect(() => {
+    collapseSidebarNow();
+  }, [portalRole, connectionMode, activeSection, collapseSidebarNow]);
+
+  useEffect(() => {
+    const handleTabChange = () => collapseSidebarNow();
+    window.addEventListener('blur', handleTabChange);
+    document.addEventListener('visibilitychange', handleTabChange);
     return () => {
+      window.removeEventListener('blur', handleTabChange);
+      document.removeEventListener('visibilitychange', handleTabChange);
       if (hoverCloseTimerRef.current !== null) {
         window.clearTimeout(hoverCloseTimerRef.current);
       }
     };
-  }, []);
+  }, [collapseSidebarNow]);
 
   // Offline multi-tab detector to warn before concurrent CSV writes overwrite each other
   useEffect(() => {
@@ -997,6 +1016,221 @@ export default function App() {
     await commitDataset(nextDataset, [], `Categoría "${clean}" agregada`);
   };
 
+  const handleQuickRegisterProductFromSale = async (payload: {
+    fecha: string;
+    codigoBarras: string;
+    nombre: string;
+    categoria: string;
+    unidad: string;
+    cantidadComprada: number;
+    costoUnitario: number;
+    precioVenta: number;
+    descontarDeCaja: boolean;
+  }): Promise<ProductInventorySummary> => {
+    const cleanName = payload.nombre.trim();
+    const key = normalizeKey(cleanName);
+    if (dataset.productos.some((p) => normalizeKey(p.nombre) === key)) {
+      throw new Error(`Ya existe un producto con el nombre "${cleanName}".`);
+    }
+    const cleanBarcode = payload.codigoBarras.trim();
+    if (
+      cleanBarcode &&
+      dataset.productos.some((p) => p.codigoBarras.trim().toLowerCase() === cleanBarcode.toLowerCase())
+    ) {
+      throw new Error(`El código de barras "${cleanBarcode}" ya pertenece a otro producto.`);
+    }
+
+    const idCompra = generateNextId(
+      'COMP',
+      payload.fecha,
+      dataset.compras.map((c) => c.idCompra)
+    );
+    const hora = getNowTime();
+    const subtotalCosto = round2(payload.cantidadComprada * payload.costoUnitario);
+
+    const newProduct: ProductMaster = {
+      nombre: cleanName,
+      codigoBarras: cleanBarcode,
+      categoria: payload.categoria || 'Otros',
+      unidad: payload.unidad || 'Unidad',
+      estado: 'Activo',
+      precioVenta: payload.precioVenta,
+      stockMinimo: 5,
+      fechaUltimaCompra: payload.fecha,
+    };
+
+    const newPurchase: PurchaseRecord = {
+      idCompra,
+      fecha: payload.fecha,
+      hora,
+      tipoComprobante: 'Nota',
+      serie: 'SR',
+      numero: String(Math.floor(Date.now() % 1000000)).padStart(6, '0'),
+      idProveedor: 'SIN-PROVEEDOR',
+      proveedorNombre: 'Sin proveedor',
+      tipoCompra: payload.descontarDeCaja ? 'Contado' : 'Crédito',
+      incluyeIgv: false,
+      subtotal: subtotalCosto,
+      igv: 0,
+      total: subtotalCosto,
+      estado: 'Confirmada',
+      notas: 'Alta rápida desde Ventas (sin proveedor)',
+      items: [
+        {
+          idCompra,
+          producto: cleanName,
+          codigoBarras: cleanBarcode,
+          categoria: newProduct.categoria,
+          unidad: newProduct.unidad,
+          cantidad: payload.cantidadComprada,
+          costoUnitario: payload.costoUnitario,
+          subtotalCosto,
+          precioVentaAsignado: payload.precioVenta,
+          stockMinimo: 5,
+        },
+      ],
+    };
+
+    const nextMovements = [...dataset.movimientos];
+    if (payload.descontarDeCaja && subtotalCosto > 0) {
+      const movId = generateNextId(
+        'MOV',
+        payload.fecha,
+        nextMovements.map((m) => m.id)
+      );
+      nextMovements.push({
+        id: movId,
+        fecha: payload.fecha,
+        hora,
+        tipo: 'Compra',
+        productoConcepto: `Compra rápida ${cleanName} (Sin proveedor)`,
+        cantidad: payload.cantidadComprada,
+        precioUnitario: payload.costoUnitario,
+        total: subtotalCosto,
+        notas: `Ref: ${idCompra} | Contado | Alta rápida desde Ventas`,
+        anulado: false,
+      });
+    }
+
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      productos: [...dataset.productos, newProduct],
+      compras: [...dataset.compras, newPurchase],
+      movimientos: nextMovements,
+    };
+
+    await commitDataset(
+      nextDataset,
+      [payload.fecha],
+      `Producto "${cleanName}" registrado sin proveedor`
+    );
+
+    const nextComputed = computeErpState(nextDataset);
+    const createdSummary = nextComputed.inventario.find((p) => normalizeKey(p.nombre) === key);
+    if (!createdSummary) {
+      return {
+        ...newProduct,
+        stockActual: payload.cantidadComprada,
+        costoUnitarioPromedio: payload.costoUnitario,
+        ultimoCostoCompra: payload.costoUnitario,
+        valorInventarioCosto: subtotalCosto,
+        valorInventarioVenta: round2(payload.cantidadComprada * payload.precioVenta),
+        lotesActivos: [],
+        alertaStock: payload.cantidadComprada <= 5 ? 'Bajo' : 'Óptimo',
+      };
+    }
+    return createdSummary;
+  };
+
+  const handleUpdatePurchaseMeta = async (
+    idCompra: string,
+    updates: {
+      idProveedor: string;
+      proveedorNombre: string;
+      tipoComprobante: VoucherType;
+      serie: string;
+      numero: string;
+    }
+  ) => {
+    const target = dataset.compras.find((c) => c.idCompra === idCompra);
+    if (!target) return;
+
+    const nextCompras = dataset.compras.map((c) =>
+      c.idCompra === idCompra
+        ? {
+            ...c,
+            idProveedor: updates.idProveedor,
+            proveedorNombre: updates.proveedorNombre,
+            tipoComprobante: updates.tipoComprobante,
+            serie: updates.serie,
+            numero: updates.numero,
+          }
+        : c
+    );
+
+    const nextMovements = dataset.movimientos.map((m) =>
+      m.notas.includes(`Ref: ${idCompra}`)
+        ? {
+            ...m,
+            productoConcepto: `Compra ${updates.serie}-${updates.numero} (${updates.proveedorNombre})`,
+          }
+        : m
+    );
+
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      compras: nextCompras,
+      movimientos: nextMovements,
+    };
+
+    await commitDataset(
+      nextDataset,
+      [target.fecha],
+      `Proveedor/comprobante actualizado en ${idCompra}`
+    );
+  };
+
+  const handleDeleteProductPermanent = async (nombre: string) => {
+    const targetKey = normalizeKey(nombre);
+    const affectedDates = new Set<string>();
+
+    const nextCompras = dataset.compras.map((c) => {
+      const hasProd = c.items.some((i) => normalizeKey(i.producto) === targetKey);
+      if (!hasProd) return c;
+      affectedDates.add(c.fecha);
+      return {
+        ...c,
+        items: c.items.filter((i) => normalizeKey(i.producto) !== targetKey),
+      };
+    });
+
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      productos: dataset.productos.filter((p) => normalizeKey(p.nombre) !== targetKey),
+      lotes: dataset.lotes.filter((l) => normalizeKey(l.producto) !== targetKey),
+      compras: nextCompras,
+    };
+
+    await commitDataset(
+      nextDataset,
+      Array.from(affectedDates),
+      `Producto "${nombre}" eliminado permanentemente`
+    );
+  };
+
+  const handleDeleteSupplierPermanent = async (id: string) => {
+    const target = dataset.proveedores.find((p) => p.id === id);
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      proveedores: dataset.proveedores.filter((p) => p.id !== id),
+    };
+    await commitDataset(
+      nextDataset,
+      [],
+      `Proveedor "${target?.razonSocial ?? id}" eliminado permanentemente`
+    );
+  };
+
   /* ==================== RENDER ENTRY GATE IF NOT IN WORKSPACE ==================== */
 
   if (connectionMode === 'disconnected' || needsInitialSetup || portalRole === 'none') {
@@ -1074,16 +1308,10 @@ export default function App() {
       {/* Desktop Slim Rail Spacer (keeps content stable while sidebar expands smoothly on hover) */}
       <div className="hidden lg:block w-[60px] shrink-0" aria-hidden="true" />
 
-      {/* Auto-Expand Hover Sidebar Navigation (60px rail -> 248px on cursor hover) */}
+      {/* Auto-Expand Hover Sidebar Navigation (always collapsed at 60px until pointer hovers) */}
       <aside
         onMouseEnter={handleSidebarMouseEnter}
         onMouseLeave={handleSidebarMouseLeave}
-        onFocus={handleSidebarMouseEnter}
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            setSidebarHovered(false);
-          }
-        }}
         className={`fixed inset-y-0 left-0 z-40 w-[248px] bg-[#F1F5F9] border-r border-slate-200 flex flex-col justify-between overflow-hidden transition-[width,transform,box-shadow] duration-200 ease-out lg:translate-x-0 ${
           sidebarHovered ? 'lg:w-[248px] lg:shadow-xl' : 'lg:w-[60px]'
         } ${mobileMenuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'}`}
@@ -1127,6 +1355,7 @@ export default function App() {
                   onClick={() => {
                     setActiveSection(item.id);
                     setMobileMenuOpen(false);
+                    collapseSidebarNow();
                   }}
                   className={`w-full px-3 py-2.5 rounded-lg text-xs font-medium flex items-center gap-3 transition-colors text-left whitespace-nowrap cursor-pointer ${
                     isActive
@@ -1407,6 +1636,8 @@ export default function App() {
               canEdit={canEdit}
               onCreateSale={handleCreateSale}
               onUpdateSaleStatus={handleUpdateSaleStatus}
+              onAddCustomCategory={handleAddCustomCategory}
+              onQuickRegisterProductFromSale={handleQuickRegisterProductFromSale}
             />
           )}
 
@@ -1418,8 +1649,10 @@ export default function App() {
               config={dataset.config}
               activeDate={formActionDate}
               canEdit={canEdit}
+              isManager={canManageConfig}
               onQuickCreateSupplier={handleCreateSupplier}
               onCreatePurchase={handleCreatePurchase}
+              onUpdatePurchaseMeta={handleUpdatePurchaseMeta}
               onAnnulPurchase={handleAnnulPurchase}
               onAddCustomCategory={handleAddCustomCategory}
             />
@@ -1432,8 +1665,10 @@ export default function App() {
               inventario={computed.inventario}
               customCategories={dataset.config.categoriasPersonalizadas ?? []}
               canEdit={canEdit}
+              isManager={canManageConfig}
               onCreateProduct={handleCreateProduct}
               onUpdateProduct={handleUpdateProduct}
+              onDeleteProduct={handleDeleteProductPermanent}
               onAddCustomCategory={handleAddCustomCategory}
             />
           )}
@@ -1443,8 +1678,10 @@ export default function App() {
               proveedores={dataset.proveedores}
               compras={dataset.compras}
               canEdit={canEdit}
+              isManager={canManageConfig}
               onCreateSupplier={handleCreateSupplier}
               onUpdateSupplier={handleUpdateSupplier}
+              onDeleteSupplier={handleDeleteSupplierPermanent}
             />
           )}
 

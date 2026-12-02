@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Pencil, Plus, Search, X } from 'lucide-react';
+import { Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { PurchaseRecord, SupplierRecord, SupplierStatus } from '../types/erp';
 import { formatSoles, round2 } from '../utils/format';
+import { ConfirmModal } from './ConfirmModal';
 
 interface SuppliersViewProps {
   proveedores: SupplierRecord[];
   compras: PurchaseRecord[];
   canEdit: boolean;
+  isManager: boolean;
   onCreateSupplier: (payload: {
     rucDni: string;
     razonSocial: string;
@@ -16,14 +18,17 @@ interface SuppliersViewProps {
     id: string,
     updates: Partial<Pick<SupplierRecord, 'rucDni' | 'razonSocial' | 'estado'>>
   ) => Promise<void>;
+  onDeleteSupplier: (id: string) => Promise<void>;
 }
 
 export const SuppliersView: React.FC<SuppliersViewProps> = ({
   proveedores,
   compras,
   canEdit,
+  isManager,
   onCreateSupplier,
   onUpdateSupplier,
+  onDeleteSupplier,
 }) => {
   const [rucDni, setRucDni] = useState('');
   const [razonSocial, setRazonSocial] = useState('');
@@ -36,6 +41,7 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
   const [editRuc, setEditRuc] = useState('');
   const [editName, setEditName] = useState('');
   const [editStatus, setEditStatus] = useState<SupplierStatus>('Activo');
+  const [deleteTarget, setDeleteTarget] = useState<SupplierRecord | null>(null);
 
   const supplierStats = useMemo(() => {
     const map = new Map<string, { count: number; total: number }>();
@@ -311,14 +317,27 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => startEditing(sup)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Editar</span>
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => startEditing(sup)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Editar</span>
+                              </button>
+                              {isManager && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTarget(sup)}
+                                  title="Eliminar proveedor permanentemente (Gerencia)"
+                                  aria-label={`Eliminar ${sup.razonSocial}`}
+                                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                       )}
@@ -330,6 +349,21 @@ export const SuppliersView: React.FC<SuppliersViewProps> = ({
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={deleteTarget !== null}
+        title={`Eliminar proveedor ${deleteTarget?.id ?? ''}`}
+        description={`Se eliminará a "${deleteTarget?.razonSocial ?? ''}" de forma permanente del directorio de proveedores (proveedores.csv). Las compras históricas conservarán su registro contable. Esta acción no se puede deshacer.`}
+        confirmLabel="Eliminar permanentemente"
+        tone="danger"
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          const id = deleteTarget.id;
+          setDeleteTarget(null);
+          await onDeleteSupplier(id);
+        }}
+      />
     </div>
   );
 };

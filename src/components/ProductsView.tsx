@@ -1,19 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Pencil, Plus, Search, X } from 'lucide-react';
+import { Check, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { ProductInventorySummary, ProductMaster, ProductStatus } from '../types/erp';
 import { buildCategoryOptions, buildUnitOptions } from '../utils/catalogOptions';
 import { formatQuantity, formatSoles, round2 } from '../utils/format';
 import { CategorySelect } from './CategorySelect';
+import { ConfirmModal } from './ConfirmModal';
 
 interface ProductsViewProps {
   inventario: ProductInventorySummary[];
   customCategories: string[];
   canEdit: boolean;
+  isManager: boolean;
   onCreateProduct: (product: ProductMaster) => Promise<void>;
   onUpdateProduct: (
     originalName: string,
     updates: Partial<ProductMaster>
   ) => Promise<void>;
+  onDeleteProduct: (nombre: string) => Promise<void>;
   onAddCustomCategory: (newCategory: string) => Promise<void>;
 }
 
@@ -21,8 +24,10 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   inventario,
   customCategories,
   canEdit,
+  isManager,
   onCreateProduct,
   onUpdateProduct,
+  onDeleteProduct,
   onAddCustomCategory,
 }) => {
   const categoryOptions = useMemo(
@@ -52,6 +57,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [editPrice, setEditPrice] = useState('');
   const [editMinStock, setEditMinStock] = useState('');
   const [editStatus, setEditStatus] = useState<ProductStatus>('Activo');
+  const [deleteTargetName, setDeleteTargetName] = useState<string | null>(null);
 
   const visibleProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -464,14 +470,27 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              onClick={() => startEditing(p)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                              <span>Editar</span>
-                            </button>
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => startEditing(p)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>Editar</span>
+                              </button>
+                              {isManager && (
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTargetName(p.nombre)}
+                                  title="Eliminar producto permanentemente (Gerencia)"
+                                  aria-label={`Eliminar ${p.nombre}`}
+                                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           )}
                         </td>
                       )}
@@ -483,6 +502,21 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        open={deleteTargetName !== null}
+        title={`Eliminar "${deleteTargetName ?? ''}" permanentemente`}
+        description="Esta acción eliminará el producto del catálogo, del inventario actual y de sus lotes FIFO de forma definitiva. Los movimientos históricos de caja no se alterarán. Esta acción no se puede deshacer."
+        confirmLabel="Eliminar permanentemente"
+        tone="danger"
+        onCancel={() => setDeleteTargetName(null)}
+        onConfirm={async () => {
+          if (!deleteTargetName) return;
+          const target = deleteTargetName;
+          setDeleteTargetName(null);
+          await onDeleteProduct(target);
+        }}
+      />
     </div>
   );
 };
