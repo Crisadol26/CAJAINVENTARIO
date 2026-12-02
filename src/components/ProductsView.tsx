@@ -26,6 +26,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   // Standalone create product drawer
   const [showCreateForm, setShowCreateForm] = useState(false);
+  const [codigoBarras, setCodigoBarras] = useState('');
   const [nombre, setNombre] = useState('');
   const [categoria, setCategoria] = useState('Abarrotes');
   const [unidad, setUnidad] = useState('Und');
@@ -35,6 +36,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   // Inline row editor
   const [editingName, setEditingName] = useState<string | null>(null);
+  const [editBarcode, setEditBarcode] = useState('');
   const [editCat, setEditCat] = useState('');
   const [editUnit, setEditUnit] = useState('Und');
   const [editPrice, setEditPrice] = useState('');
@@ -49,6 +51,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         if (!q) return true;
         return (
           p.nombre.toLowerCase().includes(q) ||
+          (p.codigoBarras || '').toLowerCase().includes(q) ||
           p.categoria.toLowerCase().includes(q) ||
           p.unidad.toLowerCase().includes(q)
         );
@@ -78,6 +81,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
     try {
       await onCreateProduct({
         nombre: cleanName,
+        codigoBarras: codigoBarras.trim(),
         categoria: categoria.trim() || 'General',
         unidad,
         estado: 'Activo',
@@ -85,6 +89,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
         stockMinimo: parsedMin,
         fechaUltimaCompra: '',
       });
+      setCodigoBarras('');
       setNombre('');
       setPrecioVenta('');
       setStockMinimo('5');
@@ -96,6 +101,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
 
   const startEditing = (p: ProductInventorySummary) => {
     setEditingName(p.nombre);
+    setEditBarcode(p.codigoBarras || '');
     setEditCat(p.categoria);
     setEditUnit(p.unidad);
     setEditPrice(p.precioVenta.toFixed(2));
@@ -110,6 +116,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
       return;
     }
     await onUpdateProduct(originalName, {
+      codigoBarras: editBarcode.trim(),
       categoria: editCat.trim() || 'General',
       unidad: editUnit,
       precioVenta: round2(pPrice),
@@ -186,7 +193,19 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             </p>
             {createError && <p className="text-xs text-red-600">{createError}</p>}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-              <div className="md:col-span-4">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Código barras
+                </label>
+                <input
+                  type="text"
+                  value={codigoBarras}
+                  onChange={(e) => setCodigoBarras(e.target.value)}
+                  placeholder="Escanea..."
+                  className="w-full px-2.5 py-1.5 text-sm font-mono border border-slate-300 rounded-lg bg-white"
+                />
+              </div>
+              <div className="md:col-span-3">
                 <label className="block text-xs font-medium text-slate-600 mb-1">
                   Nombre del producto
                 </label>
@@ -208,12 +227,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
                 />
               </div>
-              <div className="md:col-span-2">
+              <div className="md:col-span-1">
                 <label className="block text-xs font-medium text-slate-600 mb-1">Unidad</label>
                 <select
                   value={unidad}
                   onChange={(e) => setUnidad(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                  className="w-full px-2 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   {UNITS.map((u) => (
                     <option key={u} value={u}>
@@ -244,13 +263,13 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   min="0"
                   value={stockMinimo}
                   onChange={(e) => setStockMinimo(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white"
+                  className="w-full px-2 py-1.5 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white"
                 />
               </div>
               <div className="md:col-span-1">
                 <button
                   type="submit"
-                  className="w-full py-2 px-3 bg-[#0F766E] hover:bg-[#0D665F] text-white text-xs font-medium rounded-lg cursor-pointer"
+                  className="w-full py-2 px-2 bg-[#0F766E] hover:bg-[#0D665F] text-white text-xs font-medium rounded-lg cursor-pointer"
                 >
                   Crear
                 </button>
@@ -271,7 +290,8 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
             <table className="w-full text-left border-collapse text-sm">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                  <th className="py-2.5 px-4">Producto</th>
+                  <th className="py-2.5 px-4">Código barras</th>
+                  <th className="py-2.5 px-3">Producto</th>
                   <th className="py-2.5 px-3">Categoría</th>
                   <th className="py-2.5 px-3">Unidad</th>
                   <th className="py-2.5 px-3 text-right">Stock / Mín.</th>
@@ -286,7 +306,20 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   const isEditing = editingName === p.nombre;
                   return (
                     <tr key={p.nombre} className="hover:bg-slate-50/60">
-                      <td className="py-3 px-4 font-medium text-slate-900">{p.nombre}</td>
+                      <td className="py-3 px-4 font-mono text-xs text-slate-600 whitespace-nowrap">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            value={editBarcode}
+                            onChange={(e) => setEditBarcode(e.target.value)}
+                            placeholder="Sin código"
+                            className="w-32 px-2 py-1 text-xs font-mono border border-slate-300 rounded"
+                          />
+                        ) : (
+                          p.codigoBarras || '—'
+                        )}
+                      </td>
+                      <td className="py-3 px-3 font-medium text-slate-900">{p.nombre}</td>
 
                       <td className="py-3 px-3 text-xs text-slate-700">
                         {isEditing ? (

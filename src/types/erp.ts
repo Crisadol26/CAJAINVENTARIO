@@ -27,6 +27,7 @@ export type CashMovementType = 'Venta' | 'Compra' | 'Ingreso' | 'Egreso';
 
 export interface ProductMaster {
   nombre: string;
+  codigoBarras: string;
   categoria: string;
   unidad: string;
   estado: ProductStatus;
@@ -70,6 +71,7 @@ export interface SupplierRecord {
 export interface PurchaseItem {
   idCompra: string;
   producto: string;
+  codigoBarras: string;
   categoria: string;
   unidad: string;
   cantidad: number;

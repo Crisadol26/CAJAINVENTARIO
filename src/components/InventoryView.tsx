@@ -27,6 +27,7 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ computed }) => {
         if (!q) return true;
         return (
           p.nombre.toLowerCase().includes(q) ||
+          (p.codigoBarras || '').toLowerCase().includes(q) ||
           p.categoria.toLowerCase().includes(q) ||
           p.unidad.toLowerCase().includes(q)
         );
@@ -98,8 +99,8 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ computed }) => {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar producto o categoría..."
-                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 w-52"
+                placeholder="Buscar código, producto o categoría..."
+                className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 w-56"
               />
             </div>
 
@@ -176,6 +177,9 @@ export const InventoryView: React.FC<InventoryViewProps> = ({ computed }) => {
                         <td className="py-3 px-3">
                           <p className="font-medium text-slate-900">{prod.nombre}</p>
                           <p className="text-xs text-slate-500">
+                            {prod.codigoBarras ? (
+                              <span className="font-mono text-slate-600">{prod.codigoBarras} · </span>
+                            ) : null}
                             {prod.categoria} · {prod.unidad} · {prod.lotesActivos.length}{' '}
                             {prod.lotesActivos.length === 1 ? 'lote activo' : 'lotes activos'}
                             {prod.estado === 'Inactivo' ? ' · Inactivo' : ''}

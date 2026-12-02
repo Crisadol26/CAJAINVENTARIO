@@ -1,5 +1,6 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   Boxes,
   Calendar,
@@ -10,6 +11,8 @@ import {
   LogOut,
   Menu,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -105,6 +108,14 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<ActiveSection>('resumen');
   const [historyScope, setHistoryScope] = useState<string>('CONSOLIDADO_30D');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('cajalocal_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [duplicateTabDetected, setDuplicateTabDetected] = useState(false);
 
   // Unlock Gerencia modal (inside history view)
   const [showUnlockModal, setShowUnlockModal] = useState(false);
@@ -117,6 +128,64 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const readOnlyReuploadRef = useRef<HTMLInputElement>(null);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('cajalocal_sidebar_collapsed', String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Offline multi-tab detector to warn before concurrent CSV writes overwrite each other
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+      return;
+    }
+    const tabId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const peers = new Set<string>();
+    const channel = new BroadcastChannel('cajalocal-tab-guard');
+
+    const handleMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; tabId?: string } | null;
+      if (!data || !data.tabId || data.tabId === tabId) return;
+
+      if (data.type === 'hello') {
+        peers.add(data.tabId);
+        setDuplicateTabDetected(peers.size > 0);
+        channel.postMessage({ type: 'present', tabId });
+      } else if (data.type === 'present') {
+        peers.add(data.tabId);
+        setDuplicateTabDetected(peers.size > 0);
+      } else if (data.type === 'bye') {
+        peers.delete(data.tabId);
+        setDuplicateTabDetected(peers.size > 0);
+      }
+    };
+
+    channel.addEventListener('message', handleMessage);
+    channel.postMessage({ type: 'hello', tabId });
+
+    const announceBye = () => {
+      try {
+        channel.postMessage({ type: 'bye', tabId });
+      } catch {
+        // Channel already closed
+      }
+    };
+    window.addEventListener('beforeunload', announceBye);
+
+    return () => {
+      announceBye();
+      window.removeEventListener('beforeunload', announceBye);
+      channel.removeEventListener('message', handleMessage);
+      channel.close();
+    };
+  }, []);
 
   const pushToast = useCallback(
     (tone: ToastNotice['tone'], title: string, detail?: string) => {
@@ -446,9 +515,16 @@ export default function App() {
     if (dataset.productos.some((p) => normalizeKey(p.nombre) === key)) {
       throw new Error(`Ya existe un producto registrado con el nombre "${product.nombre}".`);
     }
+    const trimmedBarcode = product.codigoBarras.trim();
+    if (
+      trimmedBarcode &&
+      dataset.productos.some((p) => p.codigoBarras.trim() === trimmedBarcode)
+    ) {
+      throw new Error(`El código de barras "${trimmedBarcode}" ya está asignado a otro producto.`);
+    }
     const nextDataset: ErpDataset = {
       ...dataset,
-      productos: [...dataset.productos, product],
+      productos: [...dataset.productos, { ...product, codigoBarras: trimmedBarcode }],
     };
     await commitDataset(nextDataset, [], `Producto "${product.nombre}" creado`);
   };
@@ -470,6 +546,7 @@ export default function App() {
         ...dataset.productos,
         {
           nombre: originalName,
+          codigoBarras: updates.codigoBarras ?? inv?.codigoBarras ?? '',
           categoria: updates.categoria ?? inv?.categoria ?? 'General',
           unidad: updates.unidad ?? inv?.unidad ?? 'Und',
           estado: updates.estado ?? inv?.estado ?? 'Activo',
@@ -497,6 +574,7 @@ export default function App() {
     items: Array<{
       isNewProduct: boolean;
       producto: string;
+      codigoBarras: string;
       categoria: string;
       unidad: string;
       stockMinimo: number;
@@ -537,6 +615,7 @@ export default function App() {
       return {
         idCompra,
         producto: item.producto,
+        codigoBarras: item.codigoBarras.trim(),
         categoria: item.categoria,
         unidad: item.unidad,
         cantidad: item.cantidad,
@@ -566,7 +645,7 @@ export default function App() {
       items: purchaseItems,
     };
 
-    // Upsert catalog products with new manual sale price & last purchase date
+    // Upsert catalog products with new manual sale price, barcode & last purchase date
     const productMap = new Map<string, ProductMaster>();
     dataset.productos.forEach((p) => productMap.set(normalizeKey(p.nombre), { ...p }));
 
@@ -576,12 +655,14 @@ export default function App() {
       if (existing) {
         productMap.set(key, {
           ...existing,
+          codigoBarras: item.codigoBarras || existing.codigoBarras,
           precioVenta: item.precioVentaAsignado,
           fechaUltimaCompra: payload.fecha,
         });
       } else {
         productMap.set(key, {
           nombre: item.producto,
+          codigoBarras: item.codigoBarras,
           categoria: item.categoria,
           unidad: item.unidad,
           estado: 'Activo',
@@ -728,6 +809,7 @@ export default function App() {
       payload.fecha,
       dataset.movimientos.map((m) => m.id)
     );
+    // Record ONLY net business revenue (subtotal) in cash ledger; the 8% card fee belongs to the bank
     const newMovement: CashMovement = {
       id: movId,
       fecha: payload.fecha,
@@ -738,10 +820,12 @@ export default function App() {
           ? `${saleItems[0].producto} (${idVenta})`
           : `Venta ${idVenta} (${saleItems.length} productos)`,
       cantidad: totalUnits,
-      precioUnitario: totalUnits > 0 ? round2(total / totalUnits) : total,
-      total,
+      precioUnitario: totalUnits > 0 ? round2(subtotal / totalUnits) : subtotal,
+      total: subtotal,
       notas: `Ref: ${idVenta} | ${payload.metodoPago}${
-        recargoTarjeta > 0 ? ` (+S/ ${recargoTarjeta.toFixed(2)} recargo)` : ''
+        recargoTarjeta > 0
+          ? ` | Cobrado cliente S/ ${total.toFixed(2)} (Comisión banco S/ ${recargoTarjeta.toFixed(2)})`
+          : ''
       }${payload.notas ? ` | ${payload.notas}` : ''}`,
       anulado: false,
     };
@@ -963,17 +1047,26 @@ export default function App() {
         />
       )}
 
-      {/* Fixed Sidebar Navigation (248px desktop) */}
+      {/* Collapsible Sidebar Navigation (248px desktop) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[248px] bg-[#F1F5F9] border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 lg:static lg:translate-x-0 ${
-          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-40 w-[248px] bg-[#F1F5F9] border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 ${
+          sidebarCollapsed ? 'lg:hidden' : 'lg:static lg:translate-x-0'
+        } ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div className="flex flex-col min-h-0 flex-1">
           <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
             <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
               CajaLocal
             </span>
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Ocultar barra lateral"
+              aria-label="Ocultar barra lateral"
+              className="hidden lg:inline-flex p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
@@ -1060,6 +1153,22 @@ export default function App() {
             >
               <Menu className="w-5 h-5" />
             </button>
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title={sidebarCollapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral'}
+              aria-label={sidebarCollapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral'}
+              className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0 cursor-pointer"
+            >
+              {sidebarCollapsed ? (
+                <>
+                  <PanelLeftOpen className="w-4 h-4 text-[#0F766E]" />
+                  <span>Menú</span>
+                </>
+              ) : (
+                <PanelLeftClose className="w-4 h-4" />
+              )}
+            </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
               <span className="text-slate-500 hidden sm:inline whitespace-nowrap">
                 {isDailyPortal ? 'Operación Diaria' : 'Histórico 30 días'}
@@ -1118,6 +1227,20 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {/* Multi-tab warning banner (offline BroadcastChannel guard) */}
+        {duplicateTabDetected && (
+          <div
+            role="alert"
+            className="bg-amber-50 border-b border-amber-200 px-5 lg:px-8 py-2.5 flex items-center gap-2.5 text-xs text-amber-900"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              <strong>CajaLocal está abierta en otra pestaña.</strong> Trabaja solo en una pestaña a
+              la vez para evitar que los archivos CSV se sobrescriban entre sí.
+            </span>
+          </div>
+        )}
 
         {/* Workspace Toolbar: Portal Scope & Date Selector (below header, never crowding top bar) */}
         <div className="bg-white/70 border-b border-slate-200 px-5 lg:px-8 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1211,7 +1334,11 @@ export default function App() {
         </div>
 
         {/* Section Viewport */}
-        <main className="flex-1 p-5 lg:p-8 max-w-[1400px] w-full mx-auto">
+        <main
+          className={`flex-1 p-5 lg:p-8 w-full mx-auto ${
+            sidebarCollapsed ? 'max-w-[1680px]' : 'max-w-[1400px]'
+          }`}
+        >
           {activeSection === 'resumen' && (
             <OverviewView
               dataset={dataset}

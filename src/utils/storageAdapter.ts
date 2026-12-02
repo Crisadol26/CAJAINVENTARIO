@@ -143,6 +143,7 @@ function parseRawFileMap(fileMap: Map<string, string>): {
       if (!prodMap.has(k)) {
         prodMap.set(k, {
           nombre: item.producto,
+          codigoBarras: item.codigoBarras || '',
           categoria: item.categoria || 'General',
           unidad: item.unidad || 'Und',
           estado: 'Activo',
@@ -398,6 +399,7 @@ export function buildGuidedLocalDemoDataset(
       items: [
         {
           idCompra: `COMP-${threeDaysAgo.replace(/-/g, '')}-001`,
+          codigoBarras: '7750182001014',
           producto: 'Agua Mineral 625ml',
           categoria: 'Bebidas',
           unidad: 'Und',
@@ -409,6 +411,7 @@ export function buildGuidedLocalDemoDataset(
         },
         {
           idCompra: `COMP-${threeDaysAgo.replace(/-/g, '')}-001`,
+          codigoBarras: '7750243002059',
           producto: 'Aceite Vegetal 1L',
           categoria: 'Abarrotes',
           unidad: 'Botella',
@@ -439,6 +442,7 @@ export function buildGuidedLocalDemoDataset(
       items: [
         {
           idCompra: `COMP-${today.replace(/-/g, '')}-001`,
+          codigoBarras: '7750182001014',
           producto: 'Agua Mineral 625ml',
           categoria: 'Bebidas',
           unidad: 'Und',
@@ -515,6 +519,7 @@ export function buildGuidedLocalDemoDataset(
   const productos: ProductMaster[] = [
     {
       nombre: 'Agua Mineral 625ml',
+      codigoBarras: '7750182001014',
       categoria: 'Bebidas',
       unidad: 'Und',
       estado: 'Activo',
@@ -524,6 +529,7 @@ export function buildGuidedLocalDemoDataset(
     },
     {
       nombre: 'Aceite Vegetal 1L',
+      codigoBarras: '7750243002059',
       categoria: 'Abarrotes',
       unidad: 'Botella',
       estado: 'Activo',
@@ -577,9 +583,9 @@ export function buildGuidedLocalDemoDataset(
       tipo: 'Venta',
       productoConcepto: `Venta VENT-${today.replace(/-/g, '')}-001 (1 producto)`,
       cantidad: 1,
-      precioUnitario: 11.34,
-      total: 11.34,
-      notas: 'Tarjeta (+S/ 0.84 recargo)',
+      precioUnitario: 10.5,
+      total: 10.5,
+      notas: `Ref: VENT-${today.replace(/-/g, '')}-001 | Tarjeta | Cobrado cliente S/ 11.34 (Comisión banco S/ 0.84)`,
       anulado: false,
     },
   ];

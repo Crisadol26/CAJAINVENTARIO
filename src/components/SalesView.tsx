@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Barcode,
   ChevronDown,
   ChevronRight,
+  Minus,
   Plus,
   RotateCcw,
   Search,
@@ -21,7 +23,9 @@ import { ConfirmModal } from './ConfirmModal';
 
 interface CartLine {
   producto: string;
+  codigoBarras: string;
   unidad: string;
+  stockMax: number;
   cantidad: number;
   precioUnitario: number;
   subtotal: number;
@@ -57,15 +61,18 @@ export const SalesView: React.FC<SalesViewProps> = ({
   onCreateSale,
   onUpdateSaleStatus,
 }) => {
-  // POS cart state
   const activeProducts = useMemo(
     () => inventario.filter((p) => p.estado === 'Activo'),
     [inventario]
   );
 
+  // Barcode scanner & quick add state
+  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [scanFeedback, setScanFeedback] = useState<string | null>(null);
   const [selectedProdName, setSelectedProdName] = useState('');
-  const [qtyInput, setQtyInput] = useState('1');
-  const [priceInput, setPriceInput] = useState('');
+
+  // Cart & checkout state
   const [cart, setCart] = useState<CartLine[]>([]);
   const [metodoPago, setMetodoPago] = useState<SalePaymentMethod>('Efectivo');
   const [notas, setNotas] = useState('');
@@ -77,96 +84,159 @@ export const SalesView: React.FC<SalesViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<'Todas' | SaleStatus>('Todas');
   const [expandedSaleId, setExpandedSaleId] = useState<string | null>(null);
 
-  // Confirm modal state for Return / Annul
+  // Confirm modal state
   const [pendingAction, setPendingAction] = useState<{
     idVenta: string;
     action: 'Devuelta' | 'Anulada';
   } | null>(null);
 
-  const selectedProduct = useMemo(
-    () => activeProducts.find((p) => p.nombre === selectedProdName) ?? null,
-    [activeProducts, selectedProdName]
-  );
+  useEffect(() => {
+    if (canEdit) {
+      barcodeInputRef.current?.focus();
+    }
+  }, [canEdit]);
 
-  const qtyAlreadyInCart = useMemo(() => {
-    if (!selectedProduct) return 0;
-    const key = normalizeKey(selectedProduct.nombre);
-    return cart
-      .filter((c) => normalizeKey(c.producto) === key)
-      .reduce((acc, c) => acc + c.cantidad, 0);
-  }, [cart, selectedProduct]);
-
-  const remainingAvailableForSelected = selectedProduct
-    ? round2(Math.max(0, selectedProduct.stockActual - qtyAlreadyInCart))
-    : 0;
-
-  const handleProductChange = (name: string) => {
-    setSelectedProdName(name);
+  const addProductToCart = (product: ProductInventorySummary, qtyToAdd = 1) => {
     setFormError(null);
-    const found = activeProducts.find((p) => p.nombre === name);
-    if (found) {
-      setPriceInput(found.precioVenta.toFixed(2));
-      setQtyInput('1');
+    setScanFeedback(null);
+
+    if (product.estado !== 'Activo') {
+      setFormError(`"${product.nombre}" está marcado como Inactivo y no se puede vender.`);
+      return;
+    }
+    if (product.stockActual <= 0) {
+      setFormError(`"${product.nombre}" está agotado (Stock: 0).`);
+      return;
+    }
+
+    const key = normalizeKey(product.nombre);
+    const existingIdx = cart.findIndex((line) => normalizeKey(line.producto) === key);
+
+    if (existingIdx >= 0) {
+      const currentLine = cart[existingIdx];
+      const nextQty = round2(currentLine.cantidad + qtyToAdd);
+      if (nextQty > product.stockActual) {
+        setFormError(
+          `Stock insuficiente para "${product.nombre}". Máximo disponible: ${formatQuantity(
+            product.stockActual
+          )} ${product.unidad}.`
+        );
+        return;
+      }
+      const updated = [...cart];
+      updated[existingIdx] = {
+        ...currentLine,
+        stockMax: product.stockActual,
+        cantidad: nextQty,
+        subtotal: round2(nextQty * currentLine.precioUnitario),
+      };
+      setCart(updated);
+      setScanFeedback(`+1 ${product.nombre} (Total en canasta: ${formatQuantity(nextQty)})`);
     } else {
-      setPriceInput('');
+      if (qtyToAdd > product.stockActual) {
+        setFormError(
+          `Stock insuficiente para "${product.nombre}". Máximo disponible: ${formatQuantity(
+            product.stockActual
+          )} ${product.unidad}.`
+        );
+        return;
+      }
+      setCart((prev) => [
+        ...prev,
+        {
+          producto: product.nombre,
+          codigoBarras: product.codigoBarras || '',
+          unidad: product.unidad,
+          stockMax: product.stockActual,
+          cantidad: round2(qtyToAdd),
+          precioUnitario: round2(product.precioVenta),
+          subtotal: round2(qtyToAdd * product.precioVenta),
+        },
+      ]);
+      setScanFeedback(`Agregado: ${product.nombre} (${formatSoles(product.precioVenta)})`);
     }
   };
 
-  const handleAddToCart = () => {
+  const handleBarcodeKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const code = barcodeInput.trim();
+    if (!code) return;
+
+    const found = inventario.find(
+      (p) => p.codigoBarras && p.codigoBarras.trim().toLowerCase() === code.toLowerCase()
+    );
+
+    if (!found) {
+      setFormError(`No se encontró ningún producto registrado con el código "${code}".`);
+      setScanFeedback(null);
+      setBarcodeInput('');
+      return;
+    }
+
+    addProductToCart(found, 1);
+    setBarcodeInput('');
+    barcodeInputRef.current?.focus();
+  };
+
+  const handleManualAdd = () => {
+    if (!selectedProdName) {
+      setFormError('Selecciona un producto o escanea un código de barras.');
+      return;
+    }
+    const found = activeProducts.find((p) => p.nombre === selectedProdName);
+    if (!found) return;
+    addProductToCart(found, 1);
+    setSelectedProdName('');
+    barcodeInputRef.current?.focus();
+  };
+
+  const handleUpdateCartQuantity = (index: number, rawVal: number) => {
     setFormError(null);
-    if (!selectedProduct) {
-      setFormError('Selecciona un producto activo del catálogo.');
+    const line = cart[index];
+    if (!line) return;
+    const prod = inventario.find((p) => normalizeKey(p.nombre) === normalizeKey(line.producto));
+    const maxStock = prod ? prod.stockActual : line.stockMax;
+
+    if (!Number.isFinite(rawVal) || rawVal <= 0) {
       return;
     }
-    const qty = Number(qtyInput);
-    const price = Number(priceInput);
-    if (!Number.isFinite(qty) || qty <= 0) {
-      setFormError('La cantidad debe ser mayor a 0.');
-      return;
-    }
-    if (!Number.isFinite(price) || price <= 0) {
-      setFormError('El precio de venta unitario debe ser mayor a S/ 0.00.');
-      return;
-    }
-    if (qty > remainingAvailableForSelected) {
+    if (rawVal > maxStock) {
       setFormError(
-        `Stock insuficiente para "${selectedProduct.nombre}". Disponible restante: ${formatQuantity(
-          remainingAvailableForSelected
-        )} ${selectedProduct.unidad}.`
+        `Stock máximo disponible para "${line.producto}": ${formatQuantity(maxStock)} ${line.unidad}.`
       );
       return;
     }
-
-    const key = normalizeKey(selectedProduct.nombre);
-    const existingIdx = cart.findIndex(
-      (line) => normalizeKey(line.producto) === key && round2(line.precioUnitario) === round2(price)
+    const qty = round2(rawVal);
+    setCart((prev) =>
+      prev.map((item, i) =>
+        i === index
+          ? {
+              ...item,
+              stockMax: maxStock,
+              cantidad: qty,
+              subtotal: round2(qty * item.precioUnitario),
+            }
+          : item
+      )
     );
+  };
 
-    if (existingIdx >= 0) {
-      const updated = [...cart];
-      const newQty = round2(updated[existingIdx].cantidad + qty);
-      updated[existingIdx] = {
-        ...updated[existingIdx],
-        cantidad: newQty,
-        subtotal: round2(newQty * price),
-      };
-      setCart(updated);
-    } else {
-      setCart([
-        ...cart,
-        {
-          producto: selectedProduct.nombre,
-          unidad: selectedProduct.unidad,
-          cantidad: round2(qty),
-          precioUnitario: round2(price),
-          subtotal: round2(qty * price),
-        },
-      ]);
-    }
-
-    setSelectedProdName('');
-    setQtyInput('1');
-    setPriceInput('');
+  const handleUpdateCartPrice = (index: number, rawPrice: number) => {
+    setFormError(null);
+    if (!Number.isFinite(rawPrice) || rawPrice < 0) return;
+    const price = round2(rawPrice);
+    setCart((prev) =>
+      prev.map((item, i) =>
+        i === index
+          ? {
+              ...item,
+              precioUnitario: price,
+              subtotal: round2(item.cantidad * price),
+            }
+          : item
+      )
+    );
   };
 
   const handleRemoveCartLine = (index: number) => {
@@ -184,16 +254,20 @@ export const SalesView: React.FC<SalesViewProps> = ({
     cartSubtotal < config.umbralRecargoTarjeta &&
     config.recargoTarjetaPct > 0;
 
-  const recargoTarjeta = appliesCardSurcharge
+  const comisionBanco = appliesCardSurcharge
     ? round2(cartSubtotal * (config.recargoTarjetaPct / 100))
     : 0;
-  const cartTotal = round2(cartSubtotal + recargoTarjeta);
+  const cartTotalCliente = round2(cartSubtotal + comisionBanco);
 
   const handleSubmitSale = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     if (cart.length === 0) {
-      setFormError('Agrega al menos un producto al ticket de venta antes de confirmar.');
+      setFormError('Escanea o agrega al menos un producto a la canasta antes de confirmar.');
+      return;
+    }
+    if (cart.some((c) => c.cantidad <= 0 || c.precioUnitario <= 0)) {
+      setFormError('Todos los ítems en la canasta deben tener cantidad y precio mayores a 0.');
       return;
     }
 
@@ -211,7 +285,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
       });
       setCart([]);
       setNotas('');
+      setScanFeedback(null);
       setMetodoPago('Efectivo');
+      barcodeInputRef.current?.focus();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'No se pudo registrar la venta.');
     } finally {
@@ -232,7 +308,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
           s.items.some((i) => i.producto.toLowerCase().includes(q))
         );
       })
-      .sort((a, b) => `${b.fecha} ${b.hora} ${b.idVenta}`.localeCompare(`${a.fecha} ${a.hora} ${a.idVenta}`));
+      .sort((a, b) =>
+        `${b.fecha} ${b.hora} ${b.idVenta}`.localeCompare(`${a.fecha} ${a.hora} ${a.idVenta}`)
+      );
   }, [sales, searchQuery, statusFilter]);
 
   return (
@@ -243,14 +321,16 @@ export const SalesView: React.FC<SalesViewProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Registrar nueva venta (1 o varios productos)
+                Punto de venta rápido (escáner o selección manual)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Descuento automático por lotes FIFO · Fecha operativa: {formatDateHuman(activeDate)}
+                Escanea repetidamente para sumar +1 o edita cantidad y precio directo en la
+                canasta · Fecha: {formatDateHuman(activeDate)}
               </p>
             </div>
             <div className="text-xs text-slate-500 font-mono tabular-nums">
-              Tarjeta &lt; {formatSoles(config.umbralRecargoTarjeta)}: +{config.recargoTarjetaPct}%
+              Comisión banco Tarjeta &lt; {formatSoles(config.umbralRecargoTarjeta)}: +
+              {config.recargoTarjetaPct}%
             </div>
           </div>
 
@@ -263,95 +343,139 @@ export const SalesView: React.FC<SalesViewProps> = ({
             </div>
           )}
 
-          {/* Product line adder */}
-          <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-            <div className="md:col-span-5">
+          {scanFeedback && !formError && (
+            <div className="mt-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg px-3.5 py-2">
+              {scanFeedback}
+            </div>
+          )}
+
+          {/* Barcode Scanner + Manual Selector Bar */}
+          <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+            <div className="lg:col-span-5">
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Producto activo
+                Escanear código de barras (Enter agrega +1 a la canasta)
+              </label>
+              <div className="relative">
+                <Barcode className="w-4 h-4 text-[#0F766E] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={barcodeInputRef}
+                  type="text"
+                  value={barcodeInput}
+                  onChange={(e) => setBarcodeInput(e.target.value)}
+                  onKeyDown={handleBarcodeKeyDown}
+                  placeholder="Escanea aquí con tu lector USB..."
+                  className="w-full pl-9 pr-3 py-2 text-sm font-mono border border-[#0F766E]/40 rounded-lg bg-[#0F766E]/[0.03] text-slate-900 focus:bg-white focus:border-[#0F766E] focus:ring-1 focus:ring-[#0F766E]"
+                />
+              </div>
+            </div>
+
+            <div className="lg:col-span-5">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                O buscar producto manualmente
               </label>
               <select
                 value={selectedProdName}
-                onChange={(e) => handleProductChange(e.target.value)}
+                onChange={(e) => setSelectedProdName(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900 focus:border-[#0F766E] focus:ring-1 focus:ring-[#0F766E]"
               >
-                <option value="">Selecciona un producto...</option>
+                <option value="">Selecciona un producto activo...</option>
                 {activeProducts.map((p) => (
-                  <option
-                    key={p.nombre}
-                    value={p.nombre}
-                    disabled={p.stockActual <= 0}
-                  >
-                    {p.nombre} — Stock: {formatQuantity(p.stockActual)} {p.unidad} ({formatSoles(p.precioVenta)})
+                  <option key={p.nombre} value={p.nombre} disabled={p.stockActual <= 0}>
+                    {p.codigoBarras ? `[${p.codigoBarras}] ` : ''}
+                    {p.nombre} — Stock: {formatQuantity(p.stockActual)} {p.unidad} (
+                    {formatSoles(p.precioVenta)})
                   </option>
                 ))}
               </select>
             </div>
 
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Cantidad {selectedProduct ? `(máx ${formatQuantity(remainingAvailableForSelected)})` : ''}
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.01"
-                value={qtyInput}
-                onChange={(e) => setQtyInput(e.target.value)}
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-3">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Precio venta unitario (S/)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={priceInput}
-                onChange={(e) => setPriceInput(e.target.value)}
-                placeholder="0.00"
-                className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg bg-white text-slate-900"
-              />
-            </div>
-
-            <div className="md:col-span-2">
+            <div className="lg:col-span-2">
               <button
                 type="button"
-                onClick={handleAddToCart}
+                onClick={handleManualAdd}
                 className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer h-[38px]"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Agregar ítem</span>
+                <span>Añadir</span>
               </button>
             </div>
           </div>
 
-          {/* Cart items table */}
+          {/* Inline Editable Cart Table */}
           {cart.length > 0 && (
-            <div className="mt-5 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="mt-5 border border-slate-200 rounded-lg overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                    <th className="py-2.5 px-3">Producto</th>
-                    <th className="py-2.5 px-3 text-right">Cantidad</th>
-                    <th className="py-2.5 px-3 text-right">Precio Unit.</th>
-                    <th className="py-2.5 px-3 text-right">Subtotal</th>
+                    <th className="py-2.5 px-3">Producto en canasta</th>
+                    <th className="py-2.5 px-3 text-center w-44">Cantidad (editable)</th>
+                    <th className="py-2.5 px-3 text-right w-40">Precio Unit. S/ (editable)</th>
+                    <th className="py-2.5 px-3 text-right w-32">Subtotal</th>
                     <th className="py-2.5 px-3 text-right w-14">Quitar</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {cart.map((line, idx) => (
-                    <tr key={`${line.producto}-${idx}`} className="hover:bg-slate-50/70">
-                      <td className="py-2.5 px-3 font-medium text-slate-900">{line.producto}</td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                        {formatQuantity(line.cantidad)} {line.unidad}
+                    <tr key={`${line.producto}-${idx}`} className="hover:bg-slate-50/60">
+                      <td className="py-2.5 px-3">
+                        <p className="font-medium text-slate-900">{line.producto}</p>
+                        <p className="text-[11px] text-slate-500 font-mono">
+                          {line.codigoBarras ? `${line.codigoBarras} · ` : ''}
+                          Stock máx: {formatQuantity(line.stockMax)} {line.unidad}
+                        </p>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                        {formatSoles(line.precioUnitario)}
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              line.cantidad > 1
+                                ? handleUpdateCartQuantity(idx, line.cantidad - 1)
+                                : handleRemoveCartLine(idx)
+                            }
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded cursor-pointer"
+                            aria-label="Restar 1"
+                          >
+                            <Minus className="w-3 h-3" />
+                          </button>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            max={line.stockMax}
+                            value={line.cantidad}
+                            onChange={(e) =>
+                              handleUpdateCartQuantity(idx, Number(e.target.value))
+                            }
+                            aria-label={`Cantidad de ${line.producto}`}
+                            className="w-16 px-2 py-1 text-center text-sm font-mono tabular-nums border border-slate-300 rounded bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateCartQuantity(idx, line.cantidad + 1)
+                            }
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded cursor-pointer"
+                            aria-label="Sumar 1"
+                          >
+                            <Plus className="w-3 h-3" />
+                          </button>
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                      <td className="py-2.5 px-3 text-right">
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0.01"
+                          value={line.precioUnitario}
+                          onChange={(e) =>
+                            handleUpdateCartPrice(idx, Number(e.target.value))
+                          }
+                          aria-label={`Precio de venta de ${line.producto}`}
+                          className="w-28 px-2.5 py-1 text-right text-sm font-mono tabular-nums border border-slate-300 rounded bg-white text-slate-900"
+                        />
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
                         {formatSoles(line.subtotal)}
                       </td>
                       <td className="py-2.5 px-3 text-right">
@@ -371,7 +495,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
             </div>
           )}
 
-          {/* Checkout footer */}
+          {/* Checkout Footer */}
           <form
             onSubmit={handleSubmitSale}
             className="mt-5 pt-4 border-t border-slate-100 grid grid-cols-1 lg:grid-cols-12 gap-4 items-end"
@@ -398,28 +522,29 @@ export const SalesView: React.FC<SalesViewProps> = ({
               </div>
             </div>
 
-            <div className="lg:col-span-4">
+            <div className="lg:col-span-3">
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Notas del ticket (opcional)
+                Notas (opcional)
               </label>
               <input
                 type="text"
                 value={notas}
                 onChange={(e) => setNotas(e.target.value)}
-                placeholder="Ej. Cliente mostrador, nro operación Yape..."
+                placeholder="Ej. Nro operación Yape..."
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white text-slate-900"
               />
             </div>
 
-            <div className="lg:col-span-3 flex flex-col items-stretch lg:items-end gap-1.5">
+            <div className="lg:col-span-4 flex flex-col items-stretch lg:items-end gap-1.5">
               <div className="text-right text-xs text-slate-600 space-y-0.5">
                 <p className="font-mono tabular-nums">
-                  Subtotal: <span className="text-slate-900">{formatSoles(cartSubtotal)}</span>
+                  Venta neta negocio:{' '}
+                  <span className="font-medium text-slate-900">{formatSoles(cartSubtotal)}</span>
                 </p>
                 {appliesCardSurcharge && (
-                  <p className="font-mono tabular-nums text-amber-700">
-                    Recargo tarjeta (+{config.recargoTarjetaPct}%):{' '}
-                    <span>+{formatSoles(recargoTarjeta)}</span>
+                  <p className="font-mono tabular-nums text-amber-800">
+                    Comisión banco (+{config.recargoTarjetaPct}% · no es ganancia):{' '}
+                    <span>+{formatSoles(comisionBanco)}</span>
                   </p>
                 )}
               </div>
@@ -432,7 +557,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                 <span>
                   {submitting
                     ? 'Guardando...'
-                    : `Confirmar venta · ${formatSoles(cartTotal)}`}
+                    : `Cobrar al cliente · ${formatSoles(cartTotalCliente)}`}
                 </span>
               </button>
             </div>
@@ -448,8 +573,8 @@ export const SalesView: React.FC<SalesViewProps> = ({
               Ventas registradas ({visibleSales.length})
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Haz clic en cualquier venta para inspeccionar productos, cantidades, costo FIFO y
-              acciones.
+              Haz clic en cualquier venta para inspeccionar productos, costo FIFO, comisión
+              bancaria y acciones.
             </p>
           </div>
 
@@ -491,7 +616,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
             </p>
             <p className="text-xs text-slate-500 mt-1">
               {canEdit
-                ? 'Agrega productos arriba para registrar la primera venta del día.'
+                ? 'Escanea un producto arriba para registrar la primera venta del día.'
                 : 'Selecciona otra fecha o el Consolidado de 30 días.'}
             </p>
           </div>
@@ -505,8 +630,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
                   <th className="py-2.5 px-3">Fecha y hora</th>
                   <th className="py-2.5 px-3">Pago</th>
                   <th className="py-2.5 px-3 text-right">Ítems</th>
-                  <th className="py-2.5 px-3 text-right">Recargo</th>
-                  <th className="py-2.5 px-3 text-right">Total vendido</th>
+                  <th className="py-2.5 px-3 text-right">Venta neta</th>
+                  <th className="py-2.5 px-3 text-right">Comisión banco</th>
+                  <th className="py-2.5 px-3 text-right">Cobrado cliente</th>
                   <th className="py-2.5 px-3 text-right">Utilidad FIFO</th>
                   <th className="py-2.5 px-4 text-right">Estado</th>
                 </tr>
@@ -520,9 +646,7 @@ export const SalesView: React.FC<SalesViewProps> = ({
                   return (
                     <React.Fragment key={sale.idVenta}>
                       <tr
-                        onClick={() =>
-                          setExpandedSaleId(isExpanded ? null : sale.idVenta)
-                        }
+                        onClick={() => setExpandedSaleId(isExpanded ? null : sale.idVenta)}
                         className={`cursor-pointer transition-colors ${
                           isExpanded ? 'bg-slate-50' : 'hover:bg-slate-50/70'
                         } ${isVoid ? 'opacity-65' : ''}`}
@@ -546,10 +670,15 @@ export const SalesView: React.FC<SalesViewProps> = ({
                         <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-slate-700">
                           {sale.items.length} ({formatQuantity(totalUnits)} uds)
                         </td>
-                        <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-slate-600">
+                        <td className="py-3 px-3 text-right font-mono text-xs font-semibold tabular-nums text-slate-900">
+                          <span className={isVoid ? 'line-through text-slate-500' : ''}>
+                            {formatSoles(sale.subtotal)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-amber-800">
                           {sale.recargoTarjeta > 0 ? formatSoles(sale.recargoTarjeta) : '—'}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono text-sm font-semibold tabular-nums text-slate-900">
+                        <td className="py-3 px-3 text-right font-mono text-xs tabular-nums text-slate-700">
                           <span className={isVoid ? 'line-through text-slate-500' : ''}>
                             {formatSoles(sale.total)}
                           </span>
@@ -574,13 +703,22 @@ export const SalesView: React.FC<SalesViewProps> = ({
 
                       {isExpanded && (
                         <tr className="bg-slate-50/70">
-                          <td colSpan={9} className="px-6 py-4 border-t border-slate-200/70">
+                          <td colSpan={10} className="px-6 py-4 border-t border-slate-200/70">
                             <div className="space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="text-xs text-slate-600">
                                   <span className="font-semibold text-slate-900">
                                     Detalle de venta {sale.idVenta}
                                   </span>
+                                  {sale.recargoTarjeta > 0 && (
+                                    <>
+                                      <span className="mx-1.5" aria-hidden="true">·</span>
+                                      <span className="text-amber-800">
+                                        Comisión banco: {formatSoles(sale.recargoTarjeta)} (no
+                                        suma a caja ni utilidad)
+                                      </span>
+                                    </>
+                                  )}
                                   {sale.notas && (
                                     <>
                                       <span className="mx-1.5" aria-hidden="true">·</span>
@@ -638,7 +776,9 @@ export const SalesView: React.FC<SalesViewProps> = ({
                                   </thead>
                                   <tbody className="divide-y divide-slate-100">
                                     {sale.items.map((item, idx) => {
-                                      const itemMargin = round2(item.subtotal - item.costoTotalFifo);
+                                      const itemMargin = round2(
+                                        item.subtotal - item.costoTotalFifo
+                                      );
                                       return (
                                         <tr key={`${item.producto}-${idx}`}>
                                           <td className="py-2 px-3 font-medium text-slate-900">

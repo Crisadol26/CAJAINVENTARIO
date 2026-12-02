@@ -176,6 +176,7 @@ export function serializeEstadoActualCsv(
 ): string {
   const headers = [
     'Tipo_Registro',
+    'Codigo_Barras',
     'Producto_Concepto',
     'Categoria',
     'Unidad',
@@ -193,6 +194,7 @@ export function serializeEstadoActualCsv(
   const rows: Array<Array<string | number>> = [
     [
       'CAJA',
+      '',
       'Saldo Total en Caja (S/)',
       'Tesorería',
       'S/',
@@ -208,6 +210,7 @@ export function serializeEstadoActualCsv(
     ],
     ...inventario.map((p) => [
       'PRODUCTO',
+      p.codigoBarras || '',
       p.nombre,
       p.categoria,
       p.unidad,
@@ -245,6 +248,7 @@ export function parseEstadoActualCsv(rawText: string): {
 
     productos.push({
       nombre,
+      codigoBarras: o.Codigo_Barras || '',
       categoria: o.Categoria || 'General',
       unidad: o.Unidad || 'Und',
       estado: o.Estado === 'Inactivo' ? 'Inactivo' : 'Activo',
@@ -398,6 +402,7 @@ export function parseComprasCsv(rawText: string, fallbackDate = ''): PurchaseRec
 export function serializeComprasDetalleCsv(items: PurchaseItem[]): string {
   const headers = [
     'ID_Compra',
+    'Codigo_Barras',
     'Producto',
     'Categoria',
     'Unidad',
@@ -409,6 +414,7 @@ export function serializeComprasDetalleCsv(items: PurchaseItem[]): string {
   ];
   const rows = items.map((i) => [
     i.idCompra,
+    i.codigoBarras || '',
     i.producto,
     i.categoria,
     i.unidad,
@@ -430,6 +436,7 @@ export function parseComprasDetalleCsv(rawText: string): PurchaseItem[] {
       const costoUnitario = round2(toNum(o.Costo_Unitario, 0));
       return {
         idCompra: o.ID_Compra,
+        codigoBarras: o.Codigo_Barras || '',
         producto: o.Producto,
         categoria: o.Categoria || 'General',
         unidad: o.Unidad || 'Und',

@@ -61,6 +61,7 @@ export function computeErpState(dataset: ErpDataset): ComputedErpState {
       if (!existing) {
         productMap.set(key, {
           nombre: item.producto,
+          codigoBarras: item.codigoBarras || '',
           categoria: item.categoria || 'General',
           unidad: item.unidad || 'Und',
           estado: 'Activo',
@@ -69,6 +70,9 @@ export function computeErpState(dataset: ErpDataset): ComputedErpState {
           fechaUltimaCompra: c.fecha,
         });
       } else {
+        if (item.codigoBarras && !existing.codigoBarras) {
+          existing.codigoBarras = item.codigoBarras;
+        }
         if (!existing.fechaUltimaCompra || c.fecha >= existing.fechaUltimaCompra) {
           existing.fechaUltimaCompra = c.fecha;
         }
@@ -155,6 +159,7 @@ export function computeErpState(dataset: ErpDataset): ComputedErpState {
         if (!productMap.has(key)) {
           productMap.set(key, {
             nombre: m.productoConcepto,
+            codigoBarras: '',
             categoria: 'General',
             unidad: 'Und',
             estado: 'Activo',

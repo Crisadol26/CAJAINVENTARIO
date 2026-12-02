@@ -65,14 +65,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       .reduce((acc, m) => acc + m.total, 0)
   );
 
-  // Sales metrics
+  // Sales metrics (separando venta neta del negocio de la comisión bancaria del 8%)
   const confirmedSales = filteredSales.filter((s) => s.estado === 'Confirmada');
   const returnedSales = filteredSales.filter(
     (s) => s.estado === 'Devuelta' || s.estado === 'Anulada'
   );
-  const ventasTotal = round2(confirmedSales.reduce((acc, s) => acc + s.total, 0));
+  const ventasNetasNegocio = round2(confirmedSales.reduce((acc, s) => acc + s.subtotal, 0));
+  const comisionBancoTotal = round2(confirmedSales.reduce((acc, s) => acc + s.recargoTarjeta, 0));
+  const ventasConComisionCount = confirmedSales.filter((s) => s.recargoTarjeta > 0).length;
+  const totalCobradoClientes = round2(confirmedSales.reduce((acc, s) => acc + s.total, 0));
   const utilidadTotal = round2(confirmedSales.reduce((acc, s) => acc + s.utilidadBruta, 0));
-  const devolucionesTotal = round2(returnedSales.reduce((acc, s) => acc + s.total, 0));
+  const devolucionesTotal = round2(returnedSales.reduce((acc, s) => acc + s.subtotal, 0));
 
   // Purchases metrics
   const confirmedPurchases = filteredPurchases.filter((p) => p.estado === 'Confirmada');
@@ -88,15 +91,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       .reduce((acc, p) => acc + p.total, 0)
   );
 
-  // Payment breakdown
+  // Payment breakdown (neto negocio + comisión bancaria aparte)
   const methods: SalePaymentMethod[] = ['Efectivo', 'Yape', 'Plin', 'Tarjeta'];
   const paymentSummary = methods.map((method) => {
     const matching = confirmedSales.filter((s) => s.metodoPago === method);
     return {
       method,
       count: matching.length,
-      total: round2(matching.reduce((acc, s) => acc + s.total, 0)),
+      neto: round2(matching.reduce((acc, s) => acc + s.subtotal, 0)),
       surcharge: round2(matching.reduce((acc, s) => acc + s.recargoTarjeta, 0)),
+      totalCliente: round2(matching.reduce((acc, s) => acc + s.total, 0)),
     };
   });
 
@@ -297,7 +301,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </p>
             <div className="mt-2 flex items-center gap-1.5 text-xs text-slate-500">
               <span className="font-mono tabular-nums text-[#15803D] font-medium">
-                {formatSoles(ventasTotal)}
+                Neto {formatSoles(ventasNetasNegocio)}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums">
@@ -378,14 +382,39 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <span className="font-medium text-slate-800">{row.method}</span>
                     <span className="ml-2 text-xs text-slate-500">
                       {row.count} {row.count === 1 ? 'venta' : 'ventas'}
-                      {row.surcharge > 0 ? ` · Recargo ${formatSoles(row.surcharge)}` : ''}
+                      {row.surcharge > 0
+                        ? ` · Banco ${formatSoles(row.surcharge)}`
+                        : ''}
                     </span>
                   </div>
                   <span className="font-mono tabular-nums font-medium text-slate-900">
-                    {formatSoles(row.total)}
+                    {formatSoles(row.neto)}
                   </span>
                 </div>
               ))}
+            </div>
+
+            {/* Dedicated Bank Commission Section (8% POS card fee, not business profit) */}
+            <div className="mt-4 pt-4 border-t border-slate-200">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold text-slate-900">
+                    Comisión Bancaria por Tarjeta ({dataset.config.recargoTarjetaPct}% · No es
+                    ganancia)
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {ventasConComisionCount}{' '}
+                    {ventasConComisionCount === 1 ? 'operación' : 'operaciones'} con recargo ·
+                    Cobrado total al cliente:{' '}
+                    <span className="font-mono tabular-nums text-slate-700">
+                      {formatSoles(totalCobradoClientes)}
+                    </span>
+                  </p>
+                </div>
+                <span className="font-mono tabular-nums text-sm font-semibold text-[#B45309] shrink-0">
+                  {formatSoles(comisionBancoTotal)}
+                </span>
+              </div>
             </div>
           </div>
 

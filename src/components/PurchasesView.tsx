@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  Barcode,
   ChevronDown,
   ChevronRight,
   PackagePlus,
@@ -17,12 +18,13 @@ import {
   SupplierRecord,
   VoucherType,
 } from '../types/erp';
-import { formatDateHuman, formatQuantity, formatSoles, round2 } from '../utils/format';
+import { formatDateHuman, formatQuantity, formatSoles, normalizeKey, round2 } from '../utils/format';
 import { ConfirmModal } from './ConfirmModal';
 
-interface DraftPurchaseLine {
+export interface DraftPurchaseLine {
   isNewProduct: boolean;
   producto: string;
+  codigoBarras: string;
   categoria: string;
   unidad: string;
   stockMinimo: number;
@@ -78,6 +80,12 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
     [proveedores]
   );
 
+  // Barcode scanner refs
+  const barcodeScannerRef = useRef<HTMLInputElement>(null);
+  const newProdNameRef = useRef<HTMLInputElement>(null);
+  const [scanCode, setScanCode] = useState('');
+  const [scanMessage, setScanMessage] = useState<string | null>(null);
+
   // Invoice header state
   const [tipoComprobante, setTipoComprobante] = useState<VoucherType>('Factura');
   const [serie, setSerie] = useState('F001');
@@ -94,9 +102,10 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [newSupName, setNewSupName] = useState('');
   const [supplierFormErr, setSupplierFormErr] = useState<string | null>(null);
 
-  // Line item draft (supports existing product OR new product inline)
+  // Line item adder
   const [itemMode, setItemMode] = useState<'existing' | 'new'>('existing');
   const [existingProdName, setExistingProdName] = useState('');
+  const [newProdBarcode, setNewProdBarcode] = useState('');
   const [newProdName, setNewProdName] = useState('');
   const [newProdCategory, setNewProdCategory] = useState('Abarrotes');
   const [newProdUnit, setNewProdUnit] = useState('Und');
@@ -120,16 +129,103 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       ? round2(parsedCost * (1 + config.margenSugeridoPct / 100))
       : 0;
 
+  const pushExistingProductToDraft = (prod: ProductInventorySummary) => {
+    const key = normalizeKey(prod.nombre);
+    const existingIdx = draftLines.findIndex((l) => normalizeKey(l.producto) === key);
+
+    if (existingIdx >= 0) {
+      const updated = [...draftLines];
+      const nextQty = round2(updated[existingIdx].cantidad + 1);
+      updated[existingIdx] = {
+        ...updated[existingIdx],
+        cantidad: nextQty,
+        subtotalCosto: round2(nextQty * updated[existingIdx].costoUnitario),
+      };
+      setDraftLines(updated);
+      setScanMessage(`+1 ${prod.nombre} en la lista de compra (Total: ${formatQuantity(nextQty)})`);
+    } else {
+      const defaultCost = round2(prod.ultimoCostoCompra > 0 ? prod.ultimoCostoCompra : 1);
+      const defaultSale = round2(
+        prod.precioVenta > 0
+          ? prod.precioVenta
+          : defaultCost * (1 + config.margenSugeridoPct / 100)
+      );
+      setDraftLines((prev) => [
+        ...prev,
+        {
+          isNewProduct: false,
+          producto: prod.nombre,
+          codigoBarras: prod.codigoBarras || '',
+          categoria: prod.categoria,
+          unidad: prod.unidad,
+          stockMinimo: prod.stockMinimo,
+          cantidad: 1,
+          costoUnitario: defaultCost,
+          subtotalCosto: defaultCost,
+          precioVentaAsignado: defaultSale,
+        },
+      ]);
+      setScanMessage(
+        `Producto reconocido y añadido: "${prod.nombre}". Ajusta cantidad, costo y precio de venta directo en la tabla.`
+      );
+    }
+  };
+
+  const handleBarcodeScanKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    setFormError(null);
+    const code = scanCode.trim();
+    if (!code) return;
+
+    // 1. Check existing catalog
+    const foundCatalog = inventario.find(
+      (p) => p.codigoBarras && p.codigoBarras.trim().toLowerCase() === code.toLowerCase()
+    );
+    if (foundCatalog) {
+      pushExistingProductToDraft(foundCatalog);
+      setScanCode('');
+      barcodeScannerRef.current?.focus();
+      return;
+    }
+
+    // 2. Check if already added as a new draft item in this same purchase
+    const draftIdx = draftLines.findIndex(
+      (l) => l.codigoBarras && l.codigoBarras.trim().toLowerCase() === code.toLowerCase()
+    );
+    if (draftIdx >= 0) {
+      const updated = [...draftLines];
+      const nextQty = round2(updated[draftIdx].cantidad + 1);
+      updated[draftIdx] = {
+        ...updated[draftIdx],
+        cantidad: nextQty,
+        subtotalCosto: round2(nextQty * updated[draftIdx].costoUnitario),
+      };
+      setDraftLines(updated);
+      setScanMessage(
+        `+1 ${updated[draftIdx].producto} en la lista de compra (Total: ${formatQuantity(nextQty)})`
+      );
+      setScanCode('');
+      barcodeScannerRef.current?.focus();
+      return;
+    }
+
+    // 3. Not registered yet -> redirect automatically to "Crear producto nuevo" with barcode prefilled!
+    setItemMode('new');
+    setNewProdBarcode(code);
+    setScanCode('');
+    setScanMessage(
+      `Código "${code}" no registrado todavía. Completa el nombre, costo y precio abajo para crearlo en esta compra.`
+    );
+    window.setTimeout(() => newProdNameRef.current?.focus(), 40);
+  };
+
   const handleSelectExistingProduct = (name: string) => {
     setExistingProdName(name);
     const found = inventario.find((p) => p.nombre === name);
     if (found) {
-      if (found.ultimoCostoCompra > 0) {
-        setCostInput(found.ultimoCostoCompra.toFixed(2));
-      }
-      if (found.precioVenta > 0) {
-        setSalePriceInput(found.precioVenta.toFixed(2));
-      }
+      if (found.ultimoCostoCompra > 0) setCostInput(found.ultimoCostoCompra.toFixed(2));
+      if (found.precioVenta > 0) setSalePriceInput(found.precioVenta.toFixed(2));
     }
   };
 
@@ -166,6 +262,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   const handleAddLine = () => {
     setFormError(null);
+    setScanMessage(null);
     const qty = Number(qtyInput);
     const cost = Number(costInput);
     const salePrice = Number(salePriceInput);
@@ -194,6 +291,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         {
           isNewProduct: false,
           producto: found.nombre,
+          codigoBarras: found.codigoBarras || '',
           categoria: found.categoria,
           unidad: found.unidad,
           stockMinimo: found.stockMinimo,
@@ -216,6 +314,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         {
           isNewProduct: true,
           producto: cleanName,
+          codigoBarras: newProdBarcode.trim(),
           categoria: newProdCategory.trim() || 'General',
           unidad: newProdUnit || 'Und',
           stockMinimo: Number.isFinite(minStock) && minStock >= 0 ? minStock : 5,
@@ -226,14 +325,32 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         },
       ]);
       setNewProdName('');
+      setNewProdBarcode('');
     }
 
     setQtyInput('1');
     setCostInput('');
     setSalePriceInput('');
+    barcodeScannerRef.current?.focus();
   };
 
-  // Totals calculation with optional IGV separation
+  // Inline editing of any draft purchase line without deleting it!
+  const handleEditDraftLine = (
+    index: number,
+    field: 'cantidad' | 'costoUnitario' | 'precioVentaAsignado',
+    rawVal: number
+  ) => {
+    if (!Number.isFinite(rawVal) || rawVal < 0) return;
+    setDraftLines((prev) =>
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const next = { ...line, [field]: round2(rawVal) };
+        next.subtotalCosto = round2(next.cantidad * next.costoUnitario);
+        return next;
+      })
+    );
+  };
+
   const rawItemsSum = useMemo(
     () => round2(draftLines.reduce((acc, l) => acc + l.subtotalCosto, 0)),
     [draftLines]
@@ -266,7 +383,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       return;
     }
     if (draftLines.length === 0) {
-      setFormError('Agrega al menos un producto a la compra.');
+      setFormError('Escanea o agrega al menos un producto a la compra.');
+      return;
+    }
+    if (draftLines.some((l) => l.cantidad <= 0 || l.costoUnitario <= 0 || l.precioVentaAsignado <= 0)) {
+      setFormError('Verifica que todos los productos tengan cantidad, costo y precio de venta mayores a 0.');
       return;
     }
 
@@ -287,6 +408,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
       });
       setNumero('');
       setNotas('');
+      setScanMessage(null);
       setDraftLines([]);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'No se pudo registrar la compra.');
@@ -304,7 +426,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           c.idCompra.toLowerCase().includes(q) ||
           `${c.serie}-${c.numero}`.toLowerCase().includes(q) ||
           c.proveedorNombre.toLowerCase().includes(q) ||
-          c.items.some((i) => i.producto.toLowerCase().includes(q))
+          c.items.some(
+            (i) =>
+              i.producto.toLowerCase().includes(q) ||
+              (i.codigoBarras || '').toLowerCase().includes(q)
+          )
         );
       })
       .sort((a, b) =>
@@ -314,16 +440,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Unified Purchase + Product Creation + Quick Supplier Form */}
+      {/* Unified Purchase + Barcode Scanner + Inline Product/Supplier Creation */}
       {canEdit && (
         <section className="bg-white border border-slate-200 rounded-xl p-5 lg:p-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Registrar compra a proveedor (y alta de productos en lote FIFO)
+                Registrar compra a proveedor (escáner + alta rápida en lote FIFO)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Actualiza automáticamente los lotes FIFO, el valor del inventario y la caja (si es al contado) · Fecha: {formatDateHuman(activeDate)}
+                Escanea cualquier código: si ya existe se añade al instante; si es nuevo te lleva a
+                crearlo con el código precargado · Fecha: {formatDateHuman(activeDate)}
               </p>
             </div>
             <button
@@ -345,7 +472,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             </div>
           )}
 
-          {/* Inline quick supplier creation drawer */}
+          {/* Inline quick supplier creation */}
           {showNewSupplier && (
             <div className="mt-4 p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
               <p className="text-xs font-semibold text-slate-800">
@@ -514,17 +641,32 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             )}
           </div>
 
-          {/* Product Item Adder (Existing or Create New Inline) */}
-          <div className="mt-5 pt-5 border-t border-slate-200">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-              <p className="text-xs font-semibold text-slate-800">
-                Detalle de productos de la compra (lotes FIFO)
-              </p>
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          {/* Barcode Quick Scanner + Product Item Adder */}
+          <div className="mt-5 pt-5 border-t border-slate-200 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
+              <div className="flex-1 max-w-md">
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Escanear código de barras del producto (Enter)
+                </label>
+                <div className="relative">
+                  <Barcode className="w-4 h-4 text-[#0F766E] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    ref={barcodeScannerRef}
+                    type="text"
+                    value={scanCode}
+                    onChange={(e) => setScanCode(e.target.value)}
+                    onKeyDown={handleBarcodeScanKeyDown}
+                    placeholder="Escanea para añadir o crear producto nuevo..."
+                    className="w-full pl-9 pr-3 py-2 text-sm font-mono border border-[#0F766E]/40 rounded-lg bg-[#0F766E]/[0.03] text-slate-900 focus:bg-white focus:border-[#0F766E] focus:ring-1 focus:ring-[#0F766E]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg self-start lg:self-end">
                 <button
                   type="button"
                   onClick={() => setItemMode('existing')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
                     itemMode === 'existing'
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -535,7 +677,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setItemMode('new')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors flex items-center gap-1 cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors flex items-center gap-1 cursor-pointer ${
                     itemMode === 'new'
                       ? 'bg-white text-slate-900 shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
@@ -546,6 +688,12 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {scanMessage && (
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-lg px-3.5 py-2">
+                {scanMessage}
+              </div>
+            )}
 
             {itemMode === 'existing' ? (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
@@ -561,6 +709,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                     <option value="">Selecciona producto...</option>
                     {inventario.map((p) => (
                       <option key={p.nombre} value={p.nombre}>
+                        {p.codigoBarras ? `[${p.codigoBarras}] ` : ''}
                         {p.nombre} · Stock: {formatQuantity(p.stockActual)} {p.unidad}
                       </option>
                     ))}
@@ -602,7 +751,6 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                         type="button"
                         onClick={() => setSalePriceInput(suggestedSalePrice.toFixed(2))}
                         className="text-[11px] text-[#0F766E] hover:underline font-mono cursor-pointer"
-                        title={`Aplicar margen sugerido +${config.margenSugeridoPct}%`}
                       >
                         +{config.margenSugeridoPct}%: {suggestedSalePrice.toFixed(2)}
                       </button>
@@ -633,11 +781,24 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             ) : (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                  <div className="md:col-span-5">
+                  <div className="md:col-span-3">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Código de barras
+                    </label>
+                    <input
+                      type="text"
+                      value={newProdBarcode}
+                      onChange={(e) => setNewProdBarcode(e.target.value)}
+                      placeholder="Escanea o escribe código"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="md:col-span-4">
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Nombre del nuevo producto
                     </label>
                     <input
+                      ref={newProdNameRef}
                       type="text"
                       value={newProdName}
                       onChange={(e) => setNewProdName(e.target.value)}
@@ -645,7 +806,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
                   </div>
-                  <div className="md:col-span-3">
+                  <div className="md:col-span-2">
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Categoría
                     </label>
@@ -653,7 +814,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                       type="text"
                       value={newProdCategory}
                       onChange={(e) => setNewProdCategory(e.target.value)}
-                      placeholder="Abarrotes, Bebidas..."
+                      placeholder="Abarrotes..."
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -671,16 +832,14 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="md:col-span-2">
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Stock mínimo
-                    </label>
+                  <div className="md:col-span-1">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Mín.</label>
                     <input
                       type="number"
                       min="0"
                       value={newProdMinStock}
                       onChange={(e) => setNewProdMinStock(e.target.value)}
-                      className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
+                      className="w-full px-2 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-lg"
                     />
                   </div>
                 </div>
@@ -753,61 +912,114 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
             )}
           </div>
 
-          {/* Draft Purchase Lines Table */}
+          {/* Inline Editable Draft Purchase Lines Table */}
           {draftLines.length > 0 && (
-            <div className="mt-4 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="mt-4 border border-slate-200 rounded-lg overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
-                    <th className="py-2.5 px-3">Producto</th>
-                    <th className="py-2.5 px-3">Cat. / Und.</th>
-                    <th className="py-2.5 px-3 text-right">Cantidad</th>
-                    <th className="py-2.5 px-3 text-right">Costo Unit.</th>
-                    <th className="py-2.5 px-3 text-right">Subtotal Costo</th>
-                    <th className="py-2.5 px-3 text-right">Precio Venta</th>
+                    <th className="py-2.5 px-3">Producto / Código</th>
+                    <th className="py-2.5 px-3 text-right w-28">Cantidad (edit.)</th>
+                    <th className="py-2.5 px-3 text-right w-32">Costo Unit. (edit.)</th>
+                    <th className="py-2.5 px-3 text-right w-28">Subtotal Costo</th>
+                    <th className="py-2.5 px-3 text-right w-40">Precio Venta (edit.)</th>
                     <th className="py-2.5 px-3 text-right w-12">Quitar</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {draftLines.map((line, idx) => (
-                    <tr key={`${line.producto}-${idx}`}>
-                      <td className="py-2.5 px-3 font-medium text-slate-900">
-                        {line.producto}
-                        {line.isNewProduct && (
-                          <span className="ml-2 text-[11px] font-normal text-[#0F766E]">
-                            Nuevo en catálogo
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-slate-600">
-                        {line.categoria} · {line.unidad}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
-                        {formatQuantity(line.cantidad)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-800">
-                        {formatSoles(line.costoUnitario)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {formatSoles(line.subtotalCosto)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#0F766E] font-medium">
-                        {formatSoles(line.precioVentaAsignado)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDraftLines((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
-                          aria-label={`Quitar ${line.producto}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {draftLines.map((line, idx) => {
+                    const rowSuggested = round2(
+                      line.costoUnitario * (1 + config.margenSugeridoPct / 100)
+                    );
+                    return (
+                      <tr key={`${line.producto}-${idx}`}>
+                        <td className="py-2.5 px-3">
+                          <p className="font-medium text-slate-900">
+                            {line.producto}
+                            {line.isNewProduct && (
+                              <span className="ml-2 text-[11px] font-normal text-[#0F766E]">
+                                Nuevo
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            {line.codigoBarras || 'Sin código'} · {line.categoria} · {line.unidad}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            value={line.cantidad}
+                            onChange={(e) =>
+                              handleEditDraftLine(idx, 'cantidad', Number(e.target.value))
+                            }
+                            aria-label={`Cantidad de ${line.producto}`}
+                            className="w-20 px-2 py-1 text-right font-mono tabular-nums border border-slate-300 rounded bg-white text-slate-900"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={line.costoUnitario}
+                            onChange={(e) =>
+                              handleEditDraftLine(idx, 'costoUnitario', Number(e.target.value))
+                            }
+                            aria-label={`Costo de ${line.producto}`}
+                            className="w-24 px-2 py-1 text-right font-mono tabular-nums border border-slate-300 rounded bg-white text-slate-900"
+                          />
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                          {formatSoles(line.subtotalCosto)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <div className="flex flex-col items-end gap-0.5">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={line.precioVentaAsignado}
+                              onChange={(e) =>
+                                handleEditDraftLine(
+                                  idx,
+                                  'precioVentaAsignado',
+                                  Number(e.target.value)
+                                )
+                              }
+                              aria-label={`Precio de venta de ${line.producto}`}
+                              className="w-24 px-2 py-1 text-right font-mono tabular-nums border border-slate-300 rounded bg-white text-[#0F766E] font-medium"
+                            />
+                            {rowSuggested > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleEditDraftLine(idx, 'precioVentaAsignado', rowSuggested)
+                                }
+                                className="text-[10px] font-mono text-slate-500 hover:text-[#0F766E] hover:underline cursor-pointer"
+                              >
+                                +{config.margenSugeridoPct}%: S/ {rowSuggested.toFixed(2)}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftLines((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="p-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                            aria-label={`Quitar ${line.producto}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -852,7 +1064,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
         </section>
       )}
 
-      {/* Purchase History Table (Master-Detail) */}
+      {/* Purchase History Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -870,7 +1082,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar factura, proveedor o producto..."
+              placeholder="Buscar factura, código, proveedor..."
               className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white text-slate-900 w-64"
             />
           </div>
@@ -1012,17 +1224,21 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                                 <table className="w-full text-left border-collapse text-xs">
                                   <thead>
                                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-medium">
+                                      <th className="py-2 px-3">Código</th>
                                       <th className="py-2 px-3">Producto comprado</th>
-                                      <th className="py-2 px-3">Categoría / Unidad</th>
+                                      <th className="py-2 px-3">Cat. / Und.</th>
                                       <th className="py-2 px-3 text-right">Cantidad</th>
-                                      <th className="py-2 px-3 text-right">Costo de compra</th>
+                                      <th className="py-2 px-3 text-right">Costo compra</th>
                                       <th className="py-2 px-3 text-right">Subtotal costo</th>
-                                      <th className="py-2 px-3 text-right">Precio de venta</th>
+                                      <th className="py-2 px-3 text-right">Precio venta</th>
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-slate-100">
                                     {compra.items.map((item, idx) => (
                                       <tr key={`${item.producto}-${idx}`}>
+                                        <td className="py-2 px-3 font-mono text-slate-500">
+                                          {item.codigoBarras || '—'}
+                                        </td>
                                         <td className="py-2 px-3 font-medium text-slate-900">
                                           {item.producto}
                                         </td>
