@@ -535,28 +535,28 @@ export const SalesView: React.FC<SalesViewProps> = ({
               />
             </div>
 
-            <div className="lg:col-span-4 flex flex-col items-stretch lg:items-end gap-1.5">
+            <div className="lg:col-span-4 flex flex-col items-stretch lg:items-end gap-2">
               <div className="text-right text-xs text-slate-600 space-y-0.5">
-                <p className="font-mono tabular-nums">
+                <p className="font-mono tabular-nums text-sm">
                   Venta neta negocio:{' '}
-                  <span className="font-medium text-slate-900">{formatSoles(cartSubtotal)}</span>
+                  <span className="font-semibold text-slate-900">{formatSoles(cartSubtotal)}</span>
                 </p>
                 {appliesCardSurcharge && (
                   <p className="font-mono tabular-nums text-amber-800">
                     Comisión banco (+{config.recargoTarjetaPct}% · no es ganancia):{' '}
-                    <span>+{formatSoles(comisionBanco)}</span>
+                    <span className="font-semibold">+{formatSoles(comisionBanco)}</span>
                   </p>
                 )}
               </div>
               <button
                 type="submit"
                 disabled={submitting || cart.length === 0}
-                className="w-full py-2.5 px-4 bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-50 text-white text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+                className="w-full py-4 px-5 bg-[#0F766E] hover:bg-[#0D665F] disabled:opacity-50 text-white text-base font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2.5 whitespace-nowrap cursor-pointer"
               >
-                <ShoppingCart className="w-4 h-4" />
+                <ShoppingCart className="w-5 h-5 shrink-0" />
                 <span>
                   {submitting
-                    ? 'Guardando...'
+                    ? 'Guardando venta...'
                     : `Cobrar al cliente · ${formatSoles(cartTotalCliente)}`}
                 </span>
               </button>

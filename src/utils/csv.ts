@@ -558,6 +558,7 @@ export function serializeConfigCsv(config: AppConfig): string {
     ['RECARGO_TARJETA_PCT', config.recargoTarjetaPct],
     ['UMBRAL_RECARGO_TARJETA', round2(config.umbralRecargoTarjeta).toFixed(2)],
     ['SALDO_CAJA_BASE', round2(config.saldoCajaBaseImportado).toFixed(2)],
+    ['CATEGORIAS_PERSONALIZADAS', (config.categoriasPersonalizadas ?? []).join('|')],
   ];
 
   Object.entries(config.aperturasPorFecha)
@@ -579,6 +580,7 @@ export function parseConfigCsv(rawText: string): AppConfig {
     umbralRecargoTarjeta: 20,
     aperturasPorFecha: {},
     saldoCajaBaseImportado: 0,
+    categoriasPersonalizadas: [],
   };
 
   for (const o of objects) {
@@ -590,7 +592,12 @@ export function parseConfigCsv(rawText: string): AppConfig {
     else if (k === 'RECARGO_TARJETA_PCT') config.recargoTarjetaPct = toNum(v, 8);
     else if (k === 'UMBRAL_RECARGO_TARJETA') config.umbralRecargoTarjeta = round2(toNum(v, 20));
     else if (k === 'SALDO_CAJA_BASE') config.saldoCajaBaseImportado = round2(toNum(v, 0));
-    else if (k.startsWith('APERTURA_')) {
+    else if (k === 'CATEGORIAS_PERSONALIZADAS') {
+      config.categoriasPersonalizadas = v
+        .split('|')
+        .map((c) => c.trim())
+        .filter(Boolean);
+    } else if (k.startsWith('APERTURA_')) {
       const dateStr = k.replace('APERTURA_', '');
       config.aperturasPorFecha[dateStr] = round2(toNum(v, 0));
     }

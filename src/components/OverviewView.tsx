@@ -11,6 +11,7 @@ import {
 } from '../types/erp';
 import { computeCashForDate } from '../utils/erpEngine';
 import { formatDateHuman, formatQuantity, formatSoles, round2 } from '../utils/format';
+import { ManagerAnalyticsSection } from './ManagerAnalyticsSection';
 
 interface OverviewViewProps {
   dataset: ErpDataset;
@@ -503,6 +504,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           )}
         </section>
       </div>
+
+      {/* Manager / History Portal Decision Suite: Daily Line Chart, Rankings & ABC Inventory */}
+      {!isDailyPortal && (
+        <ManagerAnalyticsSection
+          sales={filteredSales}
+          inventario={computed.inventario}
+          canEdit={canEdit}
+          onNavigate={onNavigate}
+        />
+      )}
     </div>
   );
 };

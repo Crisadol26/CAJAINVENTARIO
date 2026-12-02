@@ -19,6 +19,7 @@ export function createEmptyConfig(): AppConfig {
     umbralRecargoTarjeta: 20,
     aperturasPorFecha: {},
     saldoCajaBaseImportado: 0,
+    categoriasPersonalizadas: [],
   };
 }
 

@@ -1,26 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Pencil, Plus, Search, X } from 'lucide-react';
 import { ProductInventorySummary, ProductMaster, ProductStatus } from '../types/erp';
+import { buildCategoryOptions, buildUnitOptions } from '../utils/catalogOptions';
 import { formatQuantity, formatSoles, round2 } from '../utils/format';
+import { CategorySelect } from './CategorySelect';
 
 interface ProductsViewProps {
   inventario: ProductInventorySummary[];
+  customCategories: string[];
   canEdit: boolean;
   onCreateProduct: (product: ProductMaster) => Promise<void>;
   onUpdateProduct: (
     originalName: string,
     updates: Partial<ProductMaster>
   ) => Promise<void>;
+  onAddCustomCategory: (newCategory: string) => Promise<void>;
 }
-
-const UNITS = ['Und', 'Caja', 'Kg', 'Lt', 'Botella', 'Pack', 'Paquete', 'Docena'];
 
 export const ProductsView: React.FC<ProductsViewProps> = ({
   inventario,
+  customCategories,
   canEdit,
   onCreateProduct,
   onUpdateProduct,
+  onAddCustomCategory,
 }) => {
+  const categoryOptions = useMemo(
+    () => buildCategoryOptions(customCategories, inventario),
+    [customCategories, inventario]
+  );
+  const unitOptions = useMemo(() => buildUnitOptions(inventario), [inventario]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todos' | ProductStatus>('Todos');
 
@@ -29,7 +39,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [codigoBarras, setCodigoBarras] = useState('');
   const [nombre, setNombre] = useState('');
   const [categoria, setCategoria] = useState('Abarrotes');
-  const [unidad, setUnidad] = useState('Und');
+  const [unidad, setUnidad] = useState('Unidad');
   const [precioVenta, setPrecioVenta] = useState('');
   const [stockMinimo, setStockMinimo] = useState('5');
   const [createError, setCreateError] = useState<string | null>(null);
@@ -38,7 +48,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
   const [editingName, setEditingName] = useState<string | null>(null);
   const [editBarcode, setEditBarcode] = useState('');
   const [editCat, setEditCat] = useState('');
-  const [editUnit, setEditUnit] = useState('Und');
+  const [editUnit, setEditUnit] = useState('Unidad');
   const [editPrice, setEditPrice] = useState('');
   const [editMinStock, setEditMinStock] = useState('');
   const [editStatus, setEditStatus] = useState<ProductStatus>('Activo');
@@ -220,11 +230,12 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
               </div>
               <div className="md:col-span-2">
                 <label className="block text-xs font-medium text-slate-600 mb-1">Categoría</label>
-                <input
-                  type="text"
+                <CategorySelect
                   value={categoria}
-                  onChange={(e) => setCategoria(e.target.value)}
-                  className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+                  options={categoryOptions}
+                  onChange={setCategoria}
+                  onAddCustomCategory={onAddCustomCategory}
+                  compact
                 />
               </div>
               <div className="md:col-span-1">
@@ -234,7 +245,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                   onChange={(e) => setUnidad(e.target.value)}
                   className="w-full px-2 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
                 >
-                  {UNITS.map((u) => (
+                  {unitOptions.map((u) => (
                     <option key={u} value={u}>
                       {u}
                     </option>
@@ -321,13 +332,14 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                       </td>
                       <td className="py-3 px-3 font-medium text-slate-900">{p.nombre}</td>
 
-                      <td className="py-3 px-3 text-xs text-slate-700">
+                      <td className="py-3 px-3 text-xs text-slate-700 min-w-[160px]">
                         {isEditing ? (
-                          <input
-                            type="text"
+                          <CategorySelect
                             value={editCat}
-                            onChange={(e) => setEditCat(e.target.value)}
-                            className="w-28 px-2 py-1 text-xs border border-slate-300 rounded"
+                            options={categoryOptions}
+                            onChange={setEditCat}
+                            onAddCustomCategory={onAddCustomCategory}
+                            compact
                           />
                         ) : (
                           p.categoria
@@ -341,7 +353,7 @@ export const ProductsView: React.FC<ProductsViewProps> = ({
                             onChange={(e) => setEditUnit(e.target.value)}
                             className="px-2 py-1 text-xs border border-slate-300 rounded bg-white"
                           >
-                            {UNITS.map((u) => (
+                            {unitOptions.map((u) => (
                               <option key={u} value={u}>
                                 {u}
                               </option>

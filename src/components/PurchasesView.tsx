@@ -18,7 +18,9 @@ import {
   SupplierRecord,
   VoucherType,
 } from '../types/erp';
+import { buildCategoryOptions, buildUnitOptions } from '../utils/catalogOptions';
 import { formatDateHuman, formatQuantity, formatSoles, normalizeKey, round2 } from '../utils/format';
+import { CategorySelect } from './CategorySelect';
 import { ConfirmModal } from './ConfirmModal';
 
 export interface DraftPurchaseLine {
@@ -59,10 +61,10 @@ interface PurchasesViewProps {
     items: DraftPurchaseLine[];
   }) => Promise<void>;
   onAnnulPurchase: (idCompra: string, motivo: string) => Promise<void>;
+  onAddCustomCategory: (newCategory: string) => Promise<void>;
 }
 
 const VOUCHER_TYPES: VoucherType[] = ['Factura', 'Boleta', 'Nota'];
-const UNIT_OPTIONS = ['Und', 'Caja', 'Kg', 'Lt', 'Botella', 'Pack', 'Paquete', 'Docena'];
 
 export const PurchasesView: React.FC<PurchasesViewProps> = ({
   inventario,
@@ -74,11 +76,17 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   onQuickCreateSupplier,
   onCreatePurchase,
   onAnnulPurchase,
+  onAddCustomCategory,
 }) => {
   const activeSuppliers = useMemo(
     () => proveedores.filter((p) => p.estado === 'Activo'),
     [proveedores]
   );
+  const categoryOptions = useMemo(
+    () => buildCategoryOptions(config.categoriasPersonalizadas, inventario),
+    [config.categoriasPersonalizadas, inventario]
+  );
+  const unitOptions = useMemo(() => buildUnitOptions(inventario), [inventario]);
 
   // Barcode scanner refs
   const barcodeScannerRef = useRef<HTMLInputElement>(null);
@@ -108,7 +116,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
   const [newProdBarcode, setNewProdBarcode] = useState('');
   const [newProdName, setNewProdName] = useState('');
   const [newProdCategory, setNewProdCategory] = useState('Abarrotes');
-  const [newProdUnit, setNewProdUnit] = useState('Und');
+  const [newProdUnit, setNewProdUnit] = useState('Unidad');
   const [newProdMinStock, setNewProdMinStock] = useState('5');
   const [qtyInput, setQtyInput] = useState('1');
   const [costInput, setCostInput] = useState('');
@@ -315,8 +323,8 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
           isNewProduct: true,
           producto: cleanName,
           codigoBarras: newProdBarcode.trim(),
-          categoria: newProdCategory.trim() || 'General',
-          unidad: newProdUnit || 'Und',
+          categoria: newProdCategory.trim() || 'Otros',
+          unidad: newProdUnit || 'Unidad',
           stockMinimo: Number.isFinite(minStock) && minStock >= 0 ? minStock : 5,
           cantidad: round2(qty),
           costoUnitario: round2(cost),
@@ -810,12 +818,11 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       Categoría
                     </label>
-                    <input
-                      type="text"
+                    <CategorySelect
                       value={newProdCategory}
-                      onChange={(e) => setNewProdCategory(e.target.value)}
-                      placeholder="Abarrotes..."
-                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                      options={categoryOptions}
+                      onChange={setNewProdCategory}
+                      onAddCustomCategory={onAddCustomCategory}
                     />
                   </div>
                   <div className="md:col-span-2">
@@ -825,7 +832,7 @@ export const PurchasesView: React.FC<PurchasesViewProps> = ({
                       onChange={(e) => setNewProdUnit(e.target.value)}
                       className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                     >
-                      {UNIT_OPTIONS.map((u) => (
+                      {unitOptions.map((u) => (
                         <option key={u} value={u}>
                           {u}
                         </option>

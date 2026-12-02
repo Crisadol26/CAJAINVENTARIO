@@ -146,6 +146,7 @@ export interface AppConfig {
   umbralRecargoTarjeta: number;
   aperturasPorFecha: Record<string, number>;
   saldoCajaBaseImportado: number;
+  categoriasPersonalizadas?: string[];
 }
 
 export interface ErpDataset {

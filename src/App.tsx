@@ -11,8 +11,6 @@ import {
   LogOut,
   Menu,
   Package,
-  PanelLeftClose,
-  PanelLeftOpen,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -108,13 +106,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<ActiveSection>('resumen');
   const [historyScope, setHistoryScope] = useState<string>('CONSOLIDADO_30D');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('cajalocal_sidebar_collapsed') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [sidebarHovered, setSidebarHovered] = useState(false);
   const [duplicateTabDetected, setDuplicateTabDetected] = useState(false);
 
   // Unlock Gerencia modal (inside history view)
@@ -128,17 +120,32 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const readOnlyReuploadRef = useRef<HTMLInputElement>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
 
-  const toggleSidebarCollapsed = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('cajalocal_sidebar_collapsed', String(next));
-      } catch {
-        // Ignore storage quota errors
+  const handleSidebarMouseEnter = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    setSidebarHovered(true);
+  }, []);
+
+  const handleSidebarMouseLeave = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setSidebarHovered(false);
+      hoverCloseTimerRef.current = null;
+    }, 130);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
       }
-      return next;
-    });
+    };
   }, []);
 
   // Offline multi-tab detector to warn before concurrent CSV writes overwrite each other
@@ -973,6 +980,23 @@ export default function App() {
     await commitDataset(nextDataset, [], 'Contraseñas actualizadas');
   };
 
+  const handleAddCustomCategory = async (rawCategory: string) => {
+    const clean = rawCategory.trim();
+    if (clean.length < 2) return;
+    const existing = dataset.config.categoriasPersonalizadas ?? [];
+    if (existing.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+      return;
+    }
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      config: {
+        ...dataset.config,
+        categoriasPersonalizadas: [...existing, clean],
+      },
+    };
+    await commitDataset(nextDataset, [], `Categoría "${clean}" agregada`);
+  };
+
   /* ==================== RENDER ENTRY GATE IF NOT IN WORKSPACE ==================== */
 
   if (connectionMode === 'disconnected' || needsInitialSetup || portalRole === 'none') {
@@ -1047,37 +1071,51 @@ export default function App() {
         />
       )}
 
-      {/* Collapsible Sidebar Navigation (248px desktop) */}
+      {/* Desktop Slim Rail Spacer (keeps content stable while sidebar expands smoothly on hover) */}
+      <div className="hidden lg:block w-[60px] shrink-0" aria-hidden="true" />
+
+      {/* Auto-Expand Hover Sidebar Navigation (60px rail -> 248px on cursor hover) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-[248px] bg-[#F1F5F9] border-r border-slate-200 flex flex-col justify-between transition-transform duration-200 ${
-          sidebarCollapsed ? 'lg:hidden' : 'lg:static lg:translate-x-0'
-        } ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'}`}
+        onMouseEnter={handleSidebarMouseEnter}
+        onMouseLeave={handleSidebarMouseLeave}
+        onFocus={handleSidebarMouseEnter}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setSidebarHovered(false);
+          }
+        }}
+        className={`fixed inset-y-0 left-0 z-40 w-[248px] bg-[#F1F5F9] border-r border-slate-200 flex flex-col justify-between overflow-hidden transition-[width,transform,box-shadow] duration-200 ease-out lg:translate-x-0 ${
+          sidebarHovered ? 'lg:w-[248px] lg:shadow-xl' : 'lg:w-[60px]'
+        } ${mobileMenuOpen ? 'translate-x-0 shadow-xl' : '-translate-x-full'}`}
       >
         <div className="flex flex-col min-h-0 flex-1">
-          <div className="h-16 px-5 border-b border-slate-200 flex items-center justify-between shrink-0">
-            <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-              CajaLocal
-            </span>
-            <button
-              type="button"
-              onClick={toggleSidebarCollapsed}
-              title="Ocultar barra lateral"
-              aria-label="Ocultar barra lateral"
-              className="hidden lg:inline-flex p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
+          <div className="h-16 px-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#0F766E] text-white font-bold text-xs flex items-center justify-center shrink-0">
+                CL
+              </div>
+              <span
+                className={`text-base font-bold tracking-tight text-slate-900 whitespace-nowrap transition-opacity duration-150 ${
+                  sidebarHovered || mobileMenuOpen ? 'opacity-100' : 'lg:opacity-0'
+                }`}
+              >
+                CajaLocal
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
-              className="lg:hidden p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
+              className="lg:hidden p-1 text-slate-500 hover:text-slate-900 cursor-pointer shrink-0"
               aria-label="Cerrar menú"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <nav className="p-3 space-y-0.5 overflow-y-auto flex-1" aria-label="Secciones principales">
+          <nav
+            className="px-2.5 py-3 space-y-0.5 overflow-y-auto overflow-x-hidden flex-1"
+            aria-label="Secciones principales"
+          >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const isActive = activeSection === item.id;
@@ -1085,11 +1123,12 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  title={item.label}
                   onClick={() => {
                     setActiveSection(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`w-full px-3 py-2.5 rounded-lg text-xs font-medium flex items-center gap-2.5 transition-colors text-left whitespace-nowrap cursor-pointer ${
+                  className={`w-full px-3 py-2.5 rounded-lg text-xs font-medium flex items-center gap-3 transition-colors text-left whitespace-nowrap cursor-pointer ${
                     isActive
                       ? 'bg-white text-[#0F766E] shadow-xs border border-slate-200/80'
                       : 'text-slate-700 hover:bg-white/60 hover:text-slate-900 border border-transparent'
@@ -1100,43 +1139,67 @@ export default function App() {
                       isActive ? 'text-[#0F766E]' : 'text-slate-500'
                     }`}
                   />
-                  <span className="truncate">{item.label}</span>
+                  <span
+                    className={`truncate transition-opacity duration-150 ${
+                      sidebarHovered || mobileMenuOpen ? 'opacity-100' : 'lg:opacity-0'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
                 </button>
               );
             })}
           </nav>
         </div>
 
-        {/* Sidebar Footer: Connection info & Portal Switch */}
-        <div className="p-4 border-t border-slate-200 space-y-2.5 shrink-0">
-          <div className="text-xs text-slate-600 space-y-0.5">
-            <p className="font-semibold text-slate-900 truncate">{workspaceLabel}</p>
-            <p className="text-[11px] text-slate-500 leading-snug">{portalLabel}</p>
-          </div>
+        {/* Sidebar Footer: Compact icon when collapsed, full controls when expanded */}
+        <div className="p-2.5 border-t border-slate-200 shrink-0">
+          {sidebarHovered || mobileMenuOpen ? (
+            <div className="p-1.5 space-y-2.5">
+              <div className="text-xs text-slate-600 space-y-0.5">
+                <p className="font-semibold text-slate-900 truncate">{workspaceLabel}</p>
+                <p className="text-[11px] text-slate-500 leading-snug">{portalLabel}</p>
+              </div>
 
-          <PWAInstallButton fullWidth />
+              <PWAInstallButton fullWidth />
 
-          {connectionMode === 'readonly' ? (
-            <button
-              type="button"
-              onClick={() => readOnlyReuploadRef.current?.click()}
-              className="w-full py-2 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Cargar otros CSV</span>
-            </button>
-          ) : null}
+              {connectionMode === 'readonly' ? (
+                <button
+                  type="button"
+                  onClick={() => readOnlyReuploadRef.current?.click()}
+                  className="w-full py-2 px-3 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cargar otros CSV</span>
+                </button>
+              ) : null}
 
-          <button
-            type="button"
-            onClick={handleSwitchPortal}
-            className="w-full py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>
-              {connectionMode === 'readonly' ? 'Salir de Solo Lectura' : 'Cambiar portal'}
-            </span>
-          </button>
+              <button
+                type="button"
+                onClick={handleSwitchPortal}
+                className="w-full py-2 px-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-medium rounded-lg transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {connectionMode === 'readonly' ? 'Salir de Solo Lectura' : 'Cambiar portal'}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="hidden lg:flex flex-col items-center gap-1.5 py-1">
+              <button
+                type="button"
+                onClick={handleSwitchPortal}
+                title={connectionMode === 'readonly' ? 'Salir de Solo Lectura' : 'Cambiar portal'}
+                aria-label={
+                  connectionMode === 'readonly' ? 'Salir de Solo Lectura' : 'Cambiar portal'
+                }
+                className="w-10 h-10 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 hover:text-slate-900 rounded-lg transition-colors flex items-center justify-center cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </div>
       </aside>
 
@@ -1152,22 +1215,6 @@ export default function App() {
               aria-label="Abrir navegación"
             >
               <Menu className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={toggleSidebarCollapsed}
-              title={sidebarCollapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral'}
-              aria-label={sidebarCollapsed ? 'Mostrar barra lateral' : 'Ocultar barra lateral'}
-              className="hidden lg:inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors shrink-0 cursor-pointer"
-            >
-              {sidebarCollapsed ? (
-                <>
-                  <PanelLeftOpen className="w-4 h-4 text-[#0F766E]" />
-                  <span>Menú</span>
-                </>
-              ) : (
-                <PanelLeftClose className="w-4 h-4" />
-              )}
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0">
               <span className="text-slate-500 hidden sm:inline whitespace-nowrap">
@@ -1212,9 +1259,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveSection('ventas')}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D665F] rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                className="px-5 py-2.5 text-sm font-semibold text-white bg-[#0F766E] hover:bg-[#0D665F] rounded-lg shadow-xs transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
-                Nueva venta
+                <ShoppingCart className="w-4 h-4" />
+                <span>Nueva venta</span>
               </button>
             ) : (
               <button
@@ -1334,11 +1382,7 @@ export default function App() {
         </div>
 
         {/* Section Viewport */}
-        <main
-          className={`flex-1 p-5 lg:p-8 w-full mx-auto ${
-            sidebarCollapsed ? 'max-w-[1680px]' : 'max-w-[1400px]'
-          }`}
-        >
+        <main className="flex-1 p-5 lg:p-8 max-w-[1600px] w-full mx-auto">
           {activeSection === 'resumen' && (
             <OverviewView
               dataset={dataset}
@@ -1377,6 +1421,7 @@ export default function App() {
               onQuickCreateSupplier={handleCreateSupplier}
               onCreatePurchase={handleCreatePurchase}
               onAnnulPurchase={handleAnnulPurchase}
+              onAddCustomCategory={handleAddCustomCategory}
             />
           )}
 
@@ -1385,9 +1430,11 @@ export default function App() {
           {activeSection === 'productos' && (
             <ProductsView
               inventario={computed.inventario}
+              customCategories={dataset.config.categoriasPersonalizadas ?? []}
               canEdit={canEdit}
               onCreateProduct={handleCreateProduct}
               onUpdateProduct={handleUpdateProduct}
+              onAddCustomCategory={handleAddCustomCategory}
             />
           )}
 
