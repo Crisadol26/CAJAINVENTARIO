@@ -11,6 +11,8 @@ import {
   LogOut,
   Menu,
   Package,
+  Play,
+  Power,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -29,6 +31,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { PurchasesView } from './components/PurchasesView';
 import { SalesView } from './components/SalesView';
 import { SettingsView } from './components/SettingsView';
+import { CloseShiftModal, OpenShiftModal } from './components/ShiftModals';
 import { SuppliersView } from './components/SuppliersView';
 import { ToastStack } from './components/ToastStack';
 import {
@@ -114,6 +117,10 @@ export default function App() {
   const [showUnlockModal, setShowUnlockModal] = useState(false);
   const [unlockPwdInput, setUnlockPwdInput] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  // Daily shift open/close modals
+  const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
+  const [showCloseShiftModal, setShowCloseShiftModal] = useState(false);
 
   // UI feedback state
   const [isLoading, setIsLoading] = useState(false);
@@ -431,6 +438,11 @@ export default function App() {
   /* ==================== PERMISSIONS & DATE SCOPING ==================== */
 
   const isDailyPortal = portalRole === 'daily';
+  const activeShiftDate = dataset.config.turnoActivoFecha || '';
+  const hasOpenShift = Boolean(activeShiftDate);
+  const dailyWorkDate = hasOpenShift ? activeShiftDate : todayIso;
+  const isOvernightShift = hasOpenShift && activeShiftDate !== todayIso;
+
   const canEdit =
     connectionMode !== 'readonly' &&
     (isDailyPortal || (portalRole === 'history' && managerUnlocked));
@@ -449,25 +461,25 @@ export default function App() {
 
   // Active scope date used for display & form registration
   const effectiveScopeDate = isDailyPortal
-    ? todayIso
+    ? dailyWorkDate
     : historyScope === 'CONSOLIDADO_30D' || historyScope === 'CONSOLIDADO_TODO'
     ? 'CONSOLIDADO'
     : historyScope;
 
   const formActionDate = isDailyPortal
-    ? todayIso
+    ? dailyWorkDate
     : effectiveScopeDate !== 'CONSOLIDADO'
     ? effectiveScopeDate
     : todayIso;
 
   const matchesScope = useCallback(
     (fecha: string): boolean => {
-      if (isDailyPortal) return fecha === todayIso;
+      if (isDailyPortal) return fecha === dailyWorkDate;
       if (historyScope === 'CONSOLIDADO_30D') return fecha >= cutoff30Iso && fecha <= todayIso;
       if (historyScope === 'CONSOLIDADO_TODO') return true;
       return fecha === historyScope;
     },
-    [isDailyPortal, todayIso, historyScope, cutoff30Iso]
+    [isDailyPortal, dailyWorkDate, todayIso, historyScope, cutoff30Iso]
   );
 
   const filteredSales = useMemo(
@@ -499,6 +511,48 @@ export default function App() {
       },
     };
     await commitDataset(nextDataset, [fecha], `Apertura de caja (${fecha}) actualizada`);
+  };
+
+  const handleOpenShift = async (fechaTurno: string, montoApertura: number) => {
+    const openedStamp = `${getTodayIso()} ${getNowTime()}`;
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      config: {
+        ...dataset.config,
+        turnoActivoFecha: fechaTurno,
+        turnoActivoAbiertoEn: openedStamp,
+        aperturasPorFecha: {
+          ...dataset.config.aperturasPorFecha,
+          [fechaTurno]: round2(montoApertura),
+        },
+      },
+    };
+    await commitDataset(
+      nextDataset,
+      [fechaTurno],
+      `Turno abierto (${formatDateHuman(fechaTurno)})`
+    );
+    setShowOpenShiftModal(false);
+  };
+
+  const handleCloseShift = async () => {
+    const closedDate = activeShiftDate;
+    const nextDataset: ErpDataset = {
+      ...dataset,
+      config: {
+        ...dataset.config,
+        turnoActivoFecha: '',
+        turnoActivoAbiertoEn: '',
+      },
+    };
+    await commitDataset(
+      nextDataset,
+      closedDate ? [closedDate] : [],
+      closedDate
+        ? `Turno del ${formatDateHuman(closedDate)} cerrado correctamente`
+        : 'Turno cerrado correctamente'
+    );
+    setShowCloseShiftModal(false);
   };
 
   const handleCreateSupplier = async (payload: {
@@ -1275,7 +1329,9 @@ export default function App() {
     connectionMode === 'readonly'
       ? 'Modo Solo Lectura'
       : isDailyPortal
-      ? `Operación Diaria · ${formatDateHuman(todayIso)}`
+      ? hasOpenShift
+        ? `Operación Diaria · Turno ${formatDateHuman(dailyWorkDate)}`
+        : `Operación Diaria · ${formatDateHuman(dailyWorkDate)}`
       : managerUnlocked
       ? 'Gerencia · Histórico 30 días (Edición activa)'
       : 'Histórico 30 días (Solo lectura)';
@@ -1530,14 +1586,38 @@ export default function App() {
                 <span>Los formularios de registro y anulación están deshabilitados.</span>
               </>
             ) : isDailyPortal ? (
-              <>
-                <Calendar className="w-3.5 h-3.5 text-[#0F766E]" />
-                <span className="font-medium text-slate-800">
-                  Jornada actual: {formatDateHuman(todayIso)}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Acceso restringido exclusivamente al día de hoy.</span>
-              </>
+              hasOpenShift ? (
+                <>
+                  <Calendar className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                  <span className="font-semibold text-slate-900">
+                    Turno abierto: {formatDateHuman(activeShiftDate)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  {isOvernightShift ? (
+                    <span className="font-medium text-amber-800">
+                      Continuando tras medianoche · no cambia de fecha hasta cerrar turno
+                    </span>
+                  ) : (
+                    <span>
+                      {dataset.config.turnoActivoAbiertoEn
+                        ? `Abierto ${dataset.config.turnoActivoAbiertoEn} · `
+                        : ''}
+                      protegido ante cambio de medianoche o reinicio
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium text-slate-800">
+                    Turno cerrado · {formatDateHuman(todayIso)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    Abre un turno para fijar la jornada aunque pase la medianoche o se apague el equipo.
+                  </span>
+                </>
+              )
             ) : managerUnlocked ? (
               <>
                 <ShieldCheck className="w-3.5 h-3.5 text-[#0F766E]" />
@@ -1556,6 +1636,31 @@ export default function App() {
               </>
             )}
           </div>
+
+          {/* Shift Open / Close Actions (Daily Portal) */}
+          {isDailyPortal && canEdit && (
+            <div className="flex items-center gap-2 shrink-0">
+              {hasOpenShift ? (
+                <button
+                  type="button"
+                  onClick={() => setShowCloseShiftModal(true)}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Cerrar turno</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowOpenShiftModal(true)}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-[#0F766E] hover:bg-[#0D665F] rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>Abrir turno</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Date Selector (ONLY available in History / Read-Only portal — blocked in Daily portal!) */}
           {!isDailyPortal && (
@@ -1773,6 +1878,25 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <OpenShiftModal
+        open={showOpenShiftModal}
+        todayIso={todayIso}
+        aperturasPorFecha={dataset.config.aperturasPorFecha}
+        onCancel={() => setShowOpenShiftModal(false)}
+        onConfirmOpen={handleOpenShift}
+      />
+
+      <CloseShiftModal
+        open={showCloseShiftModal}
+        shiftDate={activeShiftDate}
+        openedAt={dataset.config.turnoActivoAbiertoEn}
+        dataset={dataset}
+        shiftSales={filteredSales}
+        shiftMovements={filteredMovements}
+        onCancel={() => setShowCloseShiftModal(false)}
+        onConfirmClose={handleCloseShift}
+      />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </div>

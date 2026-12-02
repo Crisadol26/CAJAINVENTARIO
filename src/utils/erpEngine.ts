@@ -20,6 +20,8 @@ export function createEmptyConfig(): AppConfig {
     aperturasPorFecha: {},
     saldoCajaBaseImportado: 0,
     categoriasPersonalizadas: [],
+    turnoActivoFecha: '',
+    turnoActivoAbiertoEn: '',
   };
 }
 

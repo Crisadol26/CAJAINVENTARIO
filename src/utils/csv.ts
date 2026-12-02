@@ -559,6 +559,8 @@ export function serializeConfigCsv(config: AppConfig): string {
     ['UMBRAL_RECARGO_TARJETA', round2(config.umbralRecargoTarjeta).toFixed(2)],
     ['SALDO_CAJA_BASE', round2(config.saldoCajaBaseImportado).toFixed(2)],
     ['CATEGORIAS_PERSONALIZADAS', (config.categoriasPersonalizadas ?? []).join('|')],
+    ['TURNO_ACTIVO_FECHA', config.turnoActivoFecha ?? ''],
+    ['TURNO_ACTIVO_ABIERTO_EN', config.turnoActivoAbiertoEn ?? ''],
   ];
 
   Object.entries(config.aperturasPorFecha)
@@ -581,6 +583,8 @@ export function parseConfigCsv(rawText: string): AppConfig {
     aperturasPorFecha: {},
     saldoCajaBaseImportado: 0,
     categoriasPersonalizadas: [],
+    turnoActivoFecha: '',
+    turnoActivoAbiertoEn: '',
   };
 
   for (const o of objects) {
@@ -597,6 +601,10 @@ export function parseConfigCsv(rawText: string): AppConfig {
         .split('|')
         .map((c) => c.trim())
         .filter(Boolean);
+    } else if (k === 'TURNO_ACTIVO_FECHA') {
+      config.turnoActivoFecha = v.trim();
+    } else if (k === 'TURNO_ACTIVO_ABIERTO_EN') {
+      config.turnoActivoAbiertoEn = v.trim();
     } else if (k.startsWith('APERTURA_')) {
       const dateStr = k.replace('APERTURA_', '');
       config.aperturasPorFecha[dateStr] = round2(toNum(v, 0));

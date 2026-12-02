@@ -551,17 +551,25 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                       <div className="w-10 h-10 rounded-lg bg-[#0F766E]/10 text-[#0F766E] flex items-center justify-center">
                         <Calendar className="w-5 h-5" />
                       </div>
-                      <span className="text-xs font-mono text-slate-500">{todayIso}</span>
+                      <span className="text-xs font-mono text-slate-500">
+                        {config.turnoActivoFecha ? `Turno ${config.turnoActivoFecha}` : todayIso}
+                      </span>
                     </div>
 
                     <h2 className="text-lg font-semibold text-slate-900">
-                      1. Operación Diaria (Solo Hoy)
+                      1. Operación Diaria (Turno Actual)
                     </h2>
                     <p className="mt-2 text-sm text-slate-600 leading-relaxed">
-                      Para ventas, compras a proveedores, alta de productos, apertura de caja y
-                      movimientos exclusivamente del día en curso. No permite consultar ni editar
-                      días anteriores.
+                      Para ventas, compras a proveedores, alta de productos, apertura y cierre de
+                      turno. No permite consultar ni editar otras fechas.
                     </p>
+                    {config.turnoActivoFecha && (
+                      <div className="mt-3 px-3 py-2 rounded-lg bg-[#0F766E]/8 border border-[#0F766E]/20 text-xs text-[#0F766E]">
+                        Turno abierto en curso:{' '}
+                        <strong className="font-mono">{config.turnoActivoFecha}</strong>{' '}
+                        ({formatDateHuman(config.turnoActivoFecha)}).
+                      </div>
+                    )}
                   </div>
 
                   <form onSubmit={handleDailyLogin} className="mt-6 pt-5 border-t border-slate-100 space-y-3">

@@ -147,6 +147,10 @@ export interface AppConfig {
   aperturasPorFecha: Record<string, number>;
   saldoCajaBaseImportado: number;
   categoriasPersonalizadas?: string[];
+  /** Fecha YYYY-MM-DD del turno abierto en Operación Diaria (vacío si está cerrado) */
+  turnoActivoFecha?: string;
+  /** Marca de tiempo YYYY-MM-DD HH:mm:ss de cuándo se abrió el turno actual */
+  turnoActivoAbiertoEn?: string;
 }
 
 export interface ErpDataset {
